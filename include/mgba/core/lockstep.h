@@ -59,6 +59,7 @@ struct mLockstepUser {
 
 	int (*requestedId)(struct mLockstepUser*);
 	void (*playerIdChanged)(struct mLockstepUser*, int id);
+	void (*yield)(struct mLockstepUser*);
 };
 
 #ifndef DISABLE_THREADING

@@ -58,6 +58,7 @@ void GBAudioInit(struct GBAudio* audio, size_t samples, uint8_t* nr52, enum GBAu
 	audio->forceDisableCh[1] = false;
 	audio->forceDisableCh[2] = false;
 	audio->forceDisableCh[3] = false;
+	audio->suppressOutput = false;
 	audio->masterVolume = GB_AUDIO_VOLUME_MAX;
 	audio->nr52 = nr52;
 	audio->style = style;
@@ -828,26 +829,28 @@ static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate) {
 	struct GBAudio* audio = user;
 	GBAudioSample(audio, mTimingCurrentTime(audio->timing));
 
-	mCoreSyncLockAudio(audio->p->sync);
-	mAudioBufferWrite(&audio->buffer, (int16_t*) audio->currentSamples, GB_MAX_SAMPLES);
-	if (audio->p->stream) {
-		if (audio->p->stream->postAudioFrame) {
-			int i;
-			for (i = 0; i < GB_MAX_SAMPLES; ++i) {
-				audio->p->stream->postAudioFrame(audio->p->stream, audio->currentSamples[i].left,audio->currentSamples[i].right);
+	if (!audio->suppressOutput) {
+		mCoreSyncLockAudio(audio->p->sync);
+		mAudioBufferWrite(&audio->buffer, (int16_t*) audio->currentSamples, GB_MAX_SAMPLES);
+		if (audio->p->stream) {
+			if (audio->p->stream->postAudioFrame) {
+				int i;
+				for (i = 0; i < GB_MAX_SAMPLES; ++i) {
+					audio->p->stream->postAudioFrame(audio->p->stream, audio->currentSamples[i].left,audio->currentSamples[i].right);
+				}
+			}
+			if (audio->p->stream->postAudioBuffer) {
+				unsigned produced = mAudioBufferAvailable(&audio->buffer);
+				bool wait = produced >= audio->samples;
+				if (wait) {
+					audio->p->stream->postAudioBuffer(audio->p->stream, &audio->buffer);
+				}
 			}
 		}
-		if (audio->p->stream->postAudioBuffer) {
-			unsigned produced = mAudioBufferAvailable(&audio->buffer);
-			bool wait = produced >= audio->samples;
-			if (wait) {
-				audio->p->stream->postAudioBuffer(audio->p->stream, &audio->buffer);
-			}
+		if (!mCoreSyncProduceAudio(audio->p->sync, &audio->buffer)) {
+			// Interrupted
+			GBInterrupt(audio->p);
 		}
-	}
-	if (!mCoreSyncProduceAudio(audio->p->sync, &audio->buffer)) {
-		// Interrupted
-		GBInterrupt(audio->p);
 	}
 	mTimingSchedule(timing, &audio->sampleEvent, audio->sampleInterval * audio->timingFactor - cyclesLate);
 }

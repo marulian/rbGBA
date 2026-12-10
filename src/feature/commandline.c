@@ -46,6 +46,12 @@ static const struct option _options[] = {
 #endif
 	{ "help",      no_argument, 0, 'h' },
 	{ "log-level", required_argument, 0, 'l' },
+	{ "netplay-host", required_argument, 0, '\0' },
+	{ "netplay-join", required_argument, 0, '\0' },
+	{ "netplay-delay", required_argument, 0, '\0' },
+	{ "netplay-max-rollback", required_argument, 0, '\0' },
+	{ "remote-rom", required_argument, 0, '\0' },
+	{ "run-ahead", required_argument, 0, '\0' },
 	{ "savestate", required_argument, 0, 't' },
 	{ "patch",     required_argument, 0, 'p' },
 	{ "version",   no_argument, 0, '\0' },
@@ -96,6 +102,9 @@ bool mArgumentsParse(struct mArguments* args, int argc, char* const* argv, struc
 
 	memset(args, 0, sizeof(*args));
 	args->frameskip = -1;
+	args->runAheadFrames = -1;
+	args->netplayDelay = -1;
+	args->netplayMaxRollback = -1;
 	args->logLevel = INT_MIN;
 	HashTableInit(&args->configOverrides, 0, free);
 	int lastLongOpt;
@@ -126,6 +135,20 @@ bool mArgumentsParse(struct mArguments* args, int argc, char* const* argv, struc
 		case '\0':
 			if (strcmp(opt->name, "version") == 0) {
 				args->showVersion = true;
+			} else if (strcmp(opt->name, "run-ahead") == 0) {
+				args->runAheadFrames = atoi(optarg);
+			} else if (strcmp(opt->name, "netplay-host") == 0) {
+				args->netplayHostPort = atoi(optarg);
+			} else if (strcmp(opt->name, "netplay-join") == 0) {
+				free(args->netplayJoin);
+				args->netplayJoin = strdup(optarg);
+			} else if (strcmp(opt->name, "remote-rom") == 0) {
+				free(args->remoteRom);
+				args->remoteRom = strdup(optarg);
+			} else if (strcmp(opt->name, "netplay-delay") == 0) {
+				args->netplayDelay = atoi(optarg);
+			} else if (strcmp(opt->name, "netplay-max-rollback") == 0) {
+				args->netplayMaxRollback = atoi(optarg);
 			} else {
 				for (i = 0; i < nSubparsers; ++i) {
 					if (subparsers[i].parseLong) {
@@ -214,6 +237,9 @@ bool mArgumentsParse(struct mArguments* args, int argc, char* const* argv, struc
 void mArgumentsApply(const struct mArguments* args, struct mSubParser* subparsers, int nSubparsers, struct mCoreConfig* config) {
 	if (args->frameskip >= 0) {
 		mCoreConfigSetOverrideIntValue(config, "frameskip", args->frameskip);
+	}
+	if (args->runAheadFrames >= 0) {
+		mCoreConfigSetOverrideIntValue(config, "runAheadFrames", args->runAheadFrames);
 	}
 	if (args->logLevel > INT_MIN) {
 		mCoreConfigSetOverrideIntValue(config, "logLevel", args->logLevel);
@@ -307,6 +333,12 @@ void mArgumentsDeinit(struct mArguments* args) {
 	free(args->bios);
 	args->bios = 0;
 
+	free(args->netplayJoin);
+	args->netplayJoin = 0;
+
+	free(args->remoteRom);
+	args->remoteRom = 0;
+
 	HashTableDeinit(&args->configOverrides);
 }
 
@@ -386,6 +418,12 @@ void usage(const char* arg0, const char* prologue, const char* epilogue, const s
 	     "  -t, --savestate FILE       Load savestate when starting\n"
 	     "  -p, --patch FILE           Apply a specified patch file when running\n"
 	     "  -s, --frameskip N          Skip every N frames\n"
+	     "  --run-ahead N              Run ahead by N frames to reduce input latency\n"
+	     "  --netplay-host PORT        Host 2P GBA rollback netplay on UDP PORT\n"
+	     "  --netplay-join HOST:PORT   Join 2P GBA rollback netplay at HOST:PORT\n"
+	     "  --remote-rom FILE          Paired ROM file for remote player slot\n"
+	     "  --netplay-delay N          Netplay input delay frames (default 1)\n"
+	     "  --netplay-max-rollback N   Max rollback frames (default 6, max 12)\n"
 	     "  --version                  Print version and exit"
 	);
 	int i;

@@ -169,32 +169,30 @@ static inline void SocketCloseQuiet(Socket socket) {
 #endif
 }
 
-static inline Socket SocketCreate(bool useIPv6, int protocol) {
+static inline Socket SocketCreateType(bool useIPv6, int type, int protocol) {
 	if (useIPv6) {
 #ifdef HAS_IPV6
-		return socket(AF_INET6, SOCK_STREAM, protocol);
+		return socket(AF_INET6, type, protocol);
 #else
 		errno = EAFNOSUPPORT;
 		return INVALID_SOCKET;
 #endif
 	} else {
 #ifdef GEKKO
-		return net_socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+		return net_socket(AF_INET, type, IPPROTO_IP);
 #else
-		return socket(AF_INET, SOCK_STREAM, protocol);
+		return socket(AF_INET, type, protocol);
 #endif
 	}
 }
 
-static inline Socket SocketOpenTCP(int port, const struct Address* bindAddress) {
+static inline Socket SocketCreate(bool useIPv6, int protocol) {
+	return SocketCreateType(useIPv6, SOCK_STREAM, protocol);
+}
+
+static inline bool _SocketBind(Socket sock, int port, const struct Address* bindAddress) {
 	bool useIPv6 = bindAddress && (bindAddress->version == IPV6);
-	Socket sock = SocketCreate(useIPv6, IPPROTO_TCP);
-	if (SOCKET_FAILED(sock)) {
-		return sock;
-	}
-
 	int err;
-
 	const int enable = 1;
 #ifdef GEKKO
 	err = net_setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
@@ -204,8 +202,7 @@ static inline Socket SocketOpenTCP(int port, const struct Address* bindAddress) 
 	err = setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
 #endif
 	if (err) {
-		SocketCloseQuiet(sock);
-		return INVALID_SOCKET;
+		return false;
 	}
 
 	if (!bindAddress) {
@@ -244,11 +241,113 @@ static inline Socket SocketOpenTCP(int port, const struct Address* bindAddress) 
 		err = bind(sock, (const struct sockaddr*) &bindInfo, sizeof(bindInfo));
 #endif
 	}
-	if (err) {
+	return err == 0;
+}
+
+static inline Socket SocketOpenTCP(int port, const struct Address* bindAddress) {
+	bool useIPv6 = bindAddress && (bindAddress->version == IPV6);
+	Socket sock = SocketCreateType(useIPv6, SOCK_STREAM, IPPROTO_TCP);
+	if (SOCKET_FAILED(sock)) {
+		return sock;
+	}
+	if (!_SocketBind(sock, port, bindAddress)) {
 		SocketCloseQuiet(sock);
 		return INVALID_SOCKET;
 	}
 	return sock;
+}
+
+static inline Socket SocketOpenUDP(int port, const struct Address* bindAddress) {
+	bool useIPv6 = bindAddress && (bindAddress->version == IPV6);
+	Socket sock = SocketCreateType(useIPv6, SOCK_DGRAM, IPPROTO_UDP);
+	if (SOCKET_FAILED(sock)) {
+		return sock;
+	}
+	if (!_SocketBind(sock, port, bindAddress)) {
+		SocketCloseQuiet(sock);
+		return INVALID_SOCKET;
+	}
+#if defined(_WIN32) && defined(IOC_VENDOR)
+	DWORD bytesReturned = 0;
+	BOOL newBehavior = FALSE;
+	WSAIoctl(sock, _WSAIOW(IOC_VENDOR, 12), &newBehavior, sizeof(newBehavior), NULL, 0, &bytesReturned, NULL, NULL);
+#endif
+	return sock;
+}
+
+static inline ssize_t SocketSendTo(Socket socket, const void* buffer, size_t size, const struct Address* destAddress, int port) {
+	if (!destAddress) {
+		return -1;
+	}
+	if (destAddress->version == IPV4) {
+		struct sockaddr_in destInfo;
+		memset(&destInfo, 0, sizeof(destInfo));
+		destInfo.sin_family = AF_INET;
+		destInfo.sin_port = htons(port);
+		destInfo.sin_addr.s_addr = htonl(destAddress->ipv4);
+#ifdef _WIN32
+		return sendto(socket, (const char*) buffer, (int) size, 0, (const struct sockaddr*) &destInfo, sizeof(destInfo));
+#elif defined(GEKKO)
+		return net_sendto(socket, buffer, size, 0, (struct sockaddr*) &destInfo, sizeof(destInfo));
+#else
+		return sendto(socket, buffer, size, 0, (const struct sockaddr*) &destInfo, sizeof(destInfo));
+#endif
+	}
+#ifdef HAS_IPV6
+	if (destAddress->version == IPV6) {
+		struct sockaddr_in6 destInfo;
+		memset(&destInfo, 0, sizeof(destInfo));
+		destInfo.sin6_family = AF_INET6;
+		destInfo.sin6_port = htons(port);
+		memcpy(destInfo.sin6_addr.s6_addr, destAddress->ipv6, sizeof(destInfo.sin6_addr.s6_addr));
+#ifdef _WIN32
+		return sendto(socket, (const char*) buffer, (int) size, 0, (const struct sockaddr*) &destInfo, sizeof(destInfo));
+#elif defined(GEKKO)
+		return net_sendto(socket, buffer, size, 0, (struct sockaddr*) &destInfo, sizeof(destInfo));
+#else
+		return sendto(socket, buffer, size, 0, (const struct sockaddr*) &destInfo, sizeof(destInfo));
+#endif
+	}
+#endif
+	return -1;
+}
+
+static inline ssize_t SocketRecvFrom(Socket socket, void* buffer, size_t size, struct Address* srcAddress, int* srcPort) {
+	struct sockaddr_storage addrInfo;
+	memset(&addrInfo, 0, sizeof(addrInfo));
+	socklen_t len = sizeof(addrInfo);
+#ifdef _WIN32
+	int received = recvfrom(socket, (char*) buffer, (int) size, 0, (struct sockaddr*) &addrInfo, &len);
+#elif defined(GEKKO)
+	ssize_t received = net_recvfrom(socket, buffer, size, 0, (struct sockaddr*) &addrInfo, &len);
+#else
+	ssize_t received = recvfrom(socket, buffer, size, 0, (struct sockaddr*) &addrInfo, &len);
+#endif
+	if (received < 0) {
+		return received;
+	}
+	if (addrInfo.ss_family == AF_INET && len >= (socklen_t) sizeof(struct sockaddr_in)) {
+		const struct sockaddr_in* addr4 = (const struct sockaddr_in*) &addrInfo;
+		if (srcAddress) {
+			srcAddress->version = IPV4;
+			srcAddress->ipv4 = ntohl(addr4->sin_addr.s_addr);
+		}
+		if (srcPort) {
+			*srcPort = ntohs(addr4->sin_port);
+		}
+#ifdef HAS_IPV6
+	} else if (addrInfo.ss_family == AF_INET6 && len >= (socklen_t) sizeof(struct sockaddr_in6)) {
+		const struct sockaddr_in6* addr6 = (const struct sockaddr_in6*) &addrInfo;
+		if (srcAddress) {
+			srcAddress->version = IPV6;
+			memcpy(srcAddress->ipv6, addr6->sin6_addr.s6_addr, sizeof(srcAddress->ipv6));
+		}
+		if (srcPort) {
+			*srcPort = ntohs(addr6->sin6_port);
+		}
+#endif
+	}
+	return received;
 }
 
 static inline Socket SocketConnectTCP(int port, const struct Address* destinationAddress) {

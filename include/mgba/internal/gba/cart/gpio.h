@@ -59,6 +59,7 @@ struct GBARTC {
 	uint8_t time[7];
 	time_t lastLatch;
 	time_t offset;
+	bool useUtc;
 };
 
 DECL_BITFIELD(GPIOPin, uint16_t);

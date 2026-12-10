@@ -7,6 +7,7 @@
 
 #include <mgba/internal/arm/macros.h>
 #include <mgba/internal/gba/io.h>
+#include <mgba/internal/gba/memory.h>
 #include <mgba/internal/gba/serialize.h>
 #include <mgba-util/formatting.h>
 #include <mgba-util/hash.h>
@@ -126,6 +127,7 @@ void GBAHardwareInitRTC(struct GBACartridgeHardware* hw) {
 
 	hw->rtc.lastLatch = 0;
 	hw->rtc.offset = 0;
+	hw->rtc.useUtc = false;
 }
 
 void _readPins(struct GBACartridgeHardware* hw) {
@@ -312,7 +314,15 @@ void _rtcUpdateClock(struct GBACartridgeHardware* hw) {
 	t -= hw->rtc.offset;
 
 	struct tm date;
-	localtime_r(&t, &date);
+	if (hw->rtc.useUtc) {
+#ifdef _WIN32
+		gmtime_s(&date, &t);
+#else
+		gmtime_r(&t, &date);
+#endif
+	} else {
+		localtime_r(&t, &date);
+	}
 	hw->rtc.time[0] = _rtcBCD(date.tm_year - 100);
 	hw->rtc.time[1] = _rtcBCD(date.tm_mon + 1);
 	hw->rtc.time[2] = _rtcBCD(date.tm_mday);
@@ -537,7 +547,7 @@ void GBAHardwareDeserialize(struct GBACartridgeHardware* hw, const struct GBASer
 	hw->devices = state->hw.devices;
 
 	if ((hw->devices & HW_GPIO) && hw->gpioBase) {
-		// TODO: This needs to update the pristine state somehow
+		GBAPristineCow(hw->p);
 		if (hw->readWrite) {
 			STORE_16(hw->pinState, 0, hw->gpioBase);
 			STORE_16(hw->direction, 2, hw->gpioBase);

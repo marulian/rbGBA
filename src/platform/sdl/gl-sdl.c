@@ -25,7 +25,8 @@ bool mSDLGLInit(struct mSDLRenderer* renderer) {
 	size_t size = renderer->width * renderer->height * BYTES_PER_PIXEL;
 	renderer->outputBuffer = malloc(size);
 	memset(renderer->outputBuffer, 0, size);
-	renderer->core->setVideoBuffer(renderer->core, renderer->outputBuffer, renderer->width);
+	renderer->outputBufferStride = renderer->width;
+	renderer->core->setVideoBuffer(renderer->core, renderer->outputBuffer, renderer->outputBufferStride);
 
 	mGLContextCreate(&renderer->gl);
 	renderer->gl.d.user = renderer;

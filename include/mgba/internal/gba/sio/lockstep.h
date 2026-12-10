@@ -18,6 +18,7 @@ CXX_GUARD_START
 #include <mgba-util/threading.h>
 
 #define MAX_LOCKSTEP_EVENTS 8
+#define GBA_SIO_LOCKSTEP_STATE_SIZE 0x1F0
 
 enum GBASIOLockstepEventType {
 	SIO_EV_ATTACH,
@@ -89,6 +90,9 @@ void GBASIOLockstepCoordinatorDetach(struct GBASIOLockstepCoordinator*, struct G
 size_t GBASIOLockstepCoordinatorAttached(struct GBASIOLockstepCoordinator*);
 
 void GBASIOLockstepDriverCreate(struct GBASIOLockstepDriver*, struct mLockstepUser*);
+size_t GBASIOLockstepDriverSaveStateInPlace(struct GBASIODriver* driver, void* outBuffer, size_t capacity);
+bool GBASIOLockstepDriverLoadStateInPlace(struct GBASIODriver* driver, const void* inBuffer, size_t size);
+int32_t GBASIOLockstepDriverCurrentTime(struct GBASIOLockstepDriver* driver);
 
 CXX_GUARD_END
 

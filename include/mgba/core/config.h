@@ -59,6 +59,8 @@ struct mCoreOptions {
 
 	bool videoSync;
 	bool audioSync;
+
+	int runAheadFrames;
 };
 
 void mCoreConfigInit(struct mCoreConfig*, const char* port);

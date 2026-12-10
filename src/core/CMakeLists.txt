@@ -12,7 +12,9 @@ set(SOURCE_FILES
 	log.c
 	map-cache.c
 	mem-search.c
+	netplay.c
 	rewind.c
+	run-ahead.c
 	serialize.c
 	sync.c
 	thread.c

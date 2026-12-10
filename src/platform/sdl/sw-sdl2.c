@@ -42,9 +42,18 @@ bool mSDLSWInit(struct mSDLRenderer* renderer) {
 	renderer->sdlTex = SDL_CreateTexture(renderer->sdlRenderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, width, height);
 #endif
 
-	int stride;
-	SDL_LockTexture(renderer->sdlTex, 0, (void**) &renderer->outputBuffer, &stride);
-	renderer->core->setVideoBuffer(renderer->core, renderer->outputBuffer, stride / BYTES_PER_PIXEL);
+	if (renderer->core->opts.runAheadFrames > 0 || renderer->useNetplay) {
+		renderer->outputBuffer = malloc(width * height * BYTES_PER_PIXEL);
+		memset(renderer->outputBuffer, 0, width * height * BYTES_PER_PIXEL);
+		renderer->outputBufferStride = width;
+		renderer->ownOutputBuffer = true;
+	} else {
+		int stride;
+		SDL_LockTexture(renderer->sdlTex, 0, (void**) &renderer->outputBuffer, &stride);
+		renderer->outputBufferStride = stride / BYTES_PER_PIXEL;
+		renderer->ownOutputBuffer = false;
+	}
+	renderer->core->setVideoBuffer(renderer->core, renderer->outputBuffer, renderer->outputBufferStride);
 
 	return true;
 }
@@ -59,19 +68,41 @@ void mSDLSWRunloop(struct mSDLRenderer* renderer, void* user) {
 		}
 
 		if (mCoreSyncWaitFrameStart(&context->impl->sync)) {
-			SDL_UnlockTexture(renderer->sdlTex);
+			if (renderer->ownOutputBuffer) {
+				unsigned width, height;
+				renderer->core->baseVideoSize(renderer->core, &width, &height);
+				void* pixels = NULL;
+				int stride = 0;
+				if (SDL_LockTexture(renderer->sdlTex, 0, &pixels, &stride) == 0 && pixels) {
+					size_t rowBytes = width * BYTES_PER_PIXEL;
+					const uint8_t* src = (const uint8_t*) renderer->outputBuffer;
+					uint8_t* dst = (uint8_t*) pixels;
+					unsigned y;
+					for (y = 0; y < height; ++y) {
+						memcpy(dst, src, rowBytes);
+						src += renderer->outputBufferStride * BYTES_PER_PIXEL;
+						dst += stride;
+					}
+					SDL_UnlockTexture(renderer->sdlTex);
+				}
+			} else {
+				SDL_UnlockTexture(renderer->sdlTex);
+			}
 			SDL_RenderCopy(renderer->sdlRenderer, renderer->sdlTex, 0, 0);
 			SDL_RenderPresent(renderer->sdlRenderer);
-			int stride;
-			SDL_LockTexture(renderer->sdlTex, 0, (void**) &renderer->outputBuffer, &stride);
-			renderer->core->setVideoBuffer(renderer->core, renderer->outputBuffer, stride / BYTES_PER_PIXEL);
+			if (!renderer->ownOutputBuffer) {
+				int stride;
+				SDL_LockTexture(renderer->sdlTex, 0, (void**) &renderer->outputBuffer, &stride);
+				renderer->outputBufferStride = stride / BYTES_PER_PIXEL;
+				mCoreThreadSetVideoBuffer(context, renderer->outputBuffer, renderer->outputBufferStride);
+			}
 		}
 		mCoreSyncWaitFrameEnd(&context->impl->sync);
 	}
 }
 
 void mSDLSWDeinit(struct mSDLRenderer* renderer) {
-	if (renderer->ratio > 1) {
+	if (renderer->ownOutputBuffer || renderer->ratio > 1) {
 		free(renderer->outputBuffer);
 	}
 }

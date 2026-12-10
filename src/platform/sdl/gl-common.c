@@ -167,7 +167,8 @@ void mSDLGLCommonRunloop(struct mSDLRenderer* renderer, void* user) {
 		struct mRectangle dims;
 		v->layerDimensions(v, VIDEO_LAYER_IMAGE, &dims);
 		if (dims.width < 0 || dims.height < 0 || renderer->width != (unsigned) dims.width || renderer->height != (unsigned) dims.height) {
-			renderer->core->setVideoBuffer(renderer->core, renderer->outputBuffer, renderer->width);
+			renderer->outputBufferStride = renderer->width;
+			mCoreThreadSetVideoBuffer(context, renderer->outputBuffer, renderer->outputBufferStride);
 			dims.width = renderer->width;
 			dims.height = renderer->height;
 			v->setLayerDimensions(v, VIDEO_LAYER_IMAGE, &dims);

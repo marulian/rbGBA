@@ -229,6 +229,8 @@ struct GBAVideo {
 	uint32_t frameCounter;
 	int frameskip;
 	int frameskipCounter;
+	bool suppressVideo;
+	bool suppressFramePost;
 };
 
 void GBAVideoInit(struct GBAVideo* video);

@@ -22,7 +22,9 @@
 
 mLOG_DEFINE_CATEGORY(GBA_MEM, "GBA Memory", "gba.memory");
 
-static void _pristineCow(struct GBA* gba);
+static inline void _pristineCow(struct GBA* gba) {
+	GBAPristineCow(gba);
+}
 static void _agbPrintStore(struct GBA* gba, uint32_t address, int16_t value);
 static int16_t  _agbPrintLoad(struct GBA* gba, uint32_t address);
 static uint8_t _deadbeef[4] = { 0x10, 0xB7, 0x10, 0xE7 }; // Illegal instruction on both ARM and Thumb
@@ -1897,8 +1899,8 @@ void GBAMemoryDeserialize(struct GBAMemory* memory, const struct GBASerializedSt
 	memcpy(memory->iwram, state->iwram, GBA_SIZE_IWRAM);
 }
 
-void _pristineCow(struct GBA* gba) {
-	if (!gba->isPristine) {
+void GBAPristineCow(struct GBA* gba) {
+	if (!gba || !gba->isPristine) {
 		return;
 	}
 #if !defined(FIXED_ROM_BUFFER) && !defined(__wii__)

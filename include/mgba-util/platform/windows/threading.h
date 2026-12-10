@@ -71,7 +71,11 @@ static inline int ConditionWake(Condition* cond) {
 
 static inline int ThreadCreate(Thread* thread, ThreadEntry entry, void* context) {
 	*thread = CreateThread(NULL, 0, entry, context, 0, 0);
-	return GetLastError();
+	if (!*thread) {
+		DWORD err = GetLastError();
+		return err ? (int) err : -1;
+	}
+	return 0;
 }
 
 static inline int ThreadJoin(Thread* thread) {

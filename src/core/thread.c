@@ -6,6 +6,7 @@
 #include <mgba/core/thread.h>
 
 #include <mgba/core/core.h>
+#include <mgba/core/netplay.h>
 #ifdef ENABLE_SCRIPTING
 #include <mgba/script/context.h>
 #include <mgba/core/scripting.h>
@@ -146,7 +147,7 @@ void _frameStarted(void* context) {
 	if (!thread) {
 		return;
 	}
-	if (thread->core->opts.rewindEnable && thread->core->opts.rewindBufferCapacity > 0) {
+	if (!thread->netplay && thread->core->opts.rewindEnable && thread->core->opts.rewindBufferCapacity > 0) {
 		MutexLock(&thread->impl->stateMutex);
 		if (thread->impl->rewinding) {
 			if (!mCoreRewindRestore(&thread->impl->rewind, thread->core, 1)) {
@@ -251,7 +252,9 @@ static THREAD_ENTRY _mCoreThreadRun(void* context) {
 #endif
 	core->addCoreCallbacks(core, &callbacks);
 
-	mCoreThreadRewindParamsChanged(threadContext);
+	if (!threadContext->netplay) {
+		mCoreThreadRewindParamsChanged(threadContext);
+	}
 	if (threadContext->startCallback) {
 		threadContext->startCallback(threadContext);
 	}
@@ -263,7 +266,12 @@ static THREAD_ENTRY _mCoreThreadRun(void* context) {
 	}
 #endif
 
-	core->reset(core);
+	if (!threadContext->netplay) {
+		core->reset(core);
+		if (threadContext->runAheadSecondary && core->opts.runAheadFrames > 0) {
+			mCoreRunAheadContextInit(&threadContext->impl->runAhead, core, threadContext->runAheadSecondary, core->opts.runAheadFrames, true);
+		}
+	}
 	threadContext->impl->core = core;
 	MutexLock(&threadContext->impl->stateMutex);
 	_changeState(threadContext->impl, mTHREAD_RUNNING);
@@ -302,8 +310,26 @@ static THREAD_ENTRY _mCoreThreadRun(void* context) {
 #endif
 		{
 			while (impl->state == mTHREAD_RUNNING) {
+				if (threadContext->netplay) {
+					MutexUnlock(&impl->stateMutex);
+					volatile bool abortStep = false;
+					mCoreNetplayStep(threadContext->netplay, &impl->sync, &abortStep);
+					MutexLock(&impl->stateMutex);
+					if (threadContext->netplay->disconnected) {
+						_changeState(impl, mTHREAD_EXITING);
+					}
+					continue;
+				}
+				bool useRunAhead = mCoreRunAheadIsActive(&impl->runAhead) && !impl->rewinding;
+				if (!useRunAhead && mCoreRunAheadIsActive(&impl->runAhead)) {
+					mCoreRunAheadMarkDirty(&impl->runAhead, true);
+				}
 				MutexUnlock(&impl->stateMutex);
-				core->runLoop(core);
+				if (useRunAhead) {
+					mCoreRunAheadStep(&impl->runAhead, &impl->sync);
+				} else {
+					core->runLoop(core);
+				}
 				MutexLock(&impl->stateMutex);
 			}
 		}
@@ -375,8 +401,11 @@ static THREAD_ENTRY _mCoreThreadRun(void* context) {
 				threadContext->unpauseCallback(threadContext);
 			}
 		}
-		if (pendingRequests & mTHREAD_REQ_RESET) {
+		if ((pendingRequests & mTHREAD_REQ_RESET) && !threadContext->netplay) {
 			core->reset(core);
+			if (mCoreRunAheadIsActive(&impl->runAhead)) {
+				mCoreRunAheadReset(&impl->runAhead);
+			}
 			if (threadContext->resetCallback) {
 				threadContext->resetCallback(threadContext);
 			}
@@ -403,6 +432,7 @@ static THREAD_ENTRY _mCoreThreadRun(void* context) {
 	if (core->opts.rewindEnable) {
 		 mCoreRewindContextDeinit(&impl->rewind);
 	}
+	mCoreRunAheadContextDeinit(&impl->runAhead);
 
 	if (threadContext->cleanCallback) {
 		threadContext->cleanCallback(threadContext);
@@ -696,6 +726,25 @@ void mCoreThreadRewindParamsChanged(struct mCoreThread* threadContext) {
 		 mCoreRewindContextInit(&threadContext->impl->rewind, core->opts.rewindBufferCapacity, true);
 	} else {
 		 mCoreRewindContextDeinit(&threadContext->impl->rewind);
+	}
+}
+
+void mCoreThreadRunAheadMarkDirty(struct mCoreThread* threadContext) {
+	if (!threadContext || !threadContext->impl) {
+		return;
+	}
+	mCoreRunAheadMarkDirty(&threadContext->impl->runAhead, true);
+}
+
+void mCoreThreadSetVideoBuffer(struct mCoreThread* threadContext, mColor* buffer, size_t stride) {
+	if (!threadContext) {
+		return;
+	}
+	if (threadContext->core) {
+		threadContext->core->setVideoBuffer(threadContext->core, buffer, stride);
+	}
+	if (threadContext->runAheadSecondary) {
+		threadContext->runAheadSecondary->setVideoBuffer(threadContext->runAheadSecondary, buffer, stride);
 	}
 }
 

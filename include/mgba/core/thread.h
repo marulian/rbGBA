@@ -14,6 +14,7 @@ CXX_GUARD_START
 
 struct mCoreThread;
 struct mCore;
+struct mCoreNetplayContext;
 
 typedef void (*ThreadCallback)(struct mCoreThread* threadContext);
 
@@ -42,6 +43,8 @@ struct mCoreThread {
 	ThreadCallback unpauseCallback;
 	void* userData;
 	void (*run)(struct mCoreThread*);
+	struct mCore* runAheadSecondary;
+	struct mCoreNetplayContext* netplay;
 
 #ifdef ENABLE_SCRIPTING
 	struct mScriptContext* scriptContext;
@@ -52,6 +55,7 @@ struct mCoreThread {
 
 #ifndef OPAQUE_THREADING
 #include <mgba/core/rewind.h>
+#include <mgba/core/run-ahead.h>
 #include <mgba/core/sync.h>
 #include <mgba-util/threading.h>
 
@@ -96,6 +100,7 @@ struct mCoreThreadInternal {
 
 	struct mCoreSync sync;
 	struct mCoreRewindContext rewind;
+	struct mCoreRunAheadContext runAhead;
 	struct mCore* core;
 };
 
@@ -129,6 +134,9 @@ void mCoreThreadClearCrashed(struct mCoreThread* threadContext);
 
 void mCoreThreadSetRewinding(struct mCoreThread* threadContext, bool);
 void mCoreThreadRewindParamsChanged(struct mCoreThread* threadContext);
+
+void mCoreThreadRunAheadMarkDirty(struct mCoreThread* threadContext);
+void mCoreThreadSetVideoBuffer(struct mCoreThread* threadContext, mColor* buffer, size_t stride);
 
 struct mCoreThread* mCoreThreadGet(void);
 

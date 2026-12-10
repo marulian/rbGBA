@@ -60,6 +60,8 @@ void GBAVideoInit(struct GBAVideo* video) {
 	video->renderer = NULL;
 	video->vram = anonymousMemoryMap(GBA_SIZE_VRAM);
 	video->frameskip = 0;
+	video->suppressVideo = false;
+	video->suppressFramePost = false;
 	video->event.name = "GBA Video";
 	video->event.callback = NULL;
 	video->event.context = video;
@@ -180,7 +182,7 @@ void _startHdraw(struct mTiming* timing, void* context, uint32_t cyclesLate) {
 		break;
 	case GBA_VIDEO_VERTICAL_PIXELS:
 		video->p->memory.io[GBA_REG(DISPSTAT)] = GBARegisterDISPSTATFillInVblank(dispstat);
-		if (video->frameskipCounter <= 0) {
+		if (!video->suppressVideo && video->frameskipCounter <= 0) {
 			video->renderer->finishFrame(video->renderer);
 		}
 		GBADMARunVblank(video->p, -cyclesLate);
@@ -188,7 +190,9 @@ void _startHdraw(struct mTiming* timing, void* context, uint32_t cyclesLate) {
 			GBARaiseIRQ(video->p, GBA_IRQ_VBLANK, cyclesLate);
 		}
 		GBAFrameEnded(video->p);
-		mCoreSyncPostFrame(video->p->sync);
+		if (!video->suppressFramePost) {
+			mCoreSyncPostFrame(video->p->sync);
+		}
 		--video->frameskipCounter;
 		if (video->frameskipCounter < 0) {
 			video->frameskipCounter = video->frameskip;
@@ -210,7 +214,7 @@ void _startHblank(struct mTiming* timing, void* context, uint32_t cyclesLate) {
 	// Begin Hblank
 	GBARegisterDISPSTAT dispstat = video->p->memory.io[GBA_REG(DISPSTAT)];
 	dispstat = GBARegisterDISPSTATFillInHblank(dispstat);
-	if (video->vcount < GBA_VIDEO_VERTICAL_PIXELS && video->frameskipCounter <= 0) {
+	if (video->vcount < GBA_VIDEO_VERTICAL_PIXELS && !video->suppressVideo && video->frameskipCounter <= 0) {
 		video->renderer->drawScanline(video->renderer, video->vcount);
 	}
 

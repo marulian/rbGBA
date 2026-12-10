@@ -169,6 +169,8 @@ struct GBVideo {
 	uint32_t frameCounter;
 	int frameskip;
 	int frameskipCounter;
+	bool suppressVideo;
+	bool suppressFramePost;
 };
 
 void GBVideoInit(struct GBVideo* video);

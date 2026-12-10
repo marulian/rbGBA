@@ -7,6 +7,7 @@
 
 #include <mgba/core/core.h>
 #include <mgba/core/input.h>
+#include <mgba/core/netplay.h>
 #include <mgba/core/serialize.h>
 #include <mgba/core/thread.h>
 #include <mgba/debugger/debugger.h>
@@ -623,6 +624,14 @@ static void _mSDLHandleKeypress(struct mCoreThread* context, struct mSDLPlayer* 
 		key = mInputMapKey(sdlContext->bindings, SDL_BINDING_KEY, keycode);
 	}
 	if (key != -1) {
+		if (context->netplay) {
+			if (event->type == SDL_KEYDOWN) {
+				mCoreNetplayAddLocalKeys(context->netplay, (uint16_t) (1u << key));
+			} else {
+				mCoreNetplayClearLocalKeys(context->netplay, (uint16_t) (1u << key));
+			}
+			return;
+		}
 		mCoreThreadInterrupt(context);
 		if (event->type == SDL_KEYDOWN) {
 			context->core->addKeys(context->core, 1 << key);
@@ -630,6 +639,26 @@ static void _mSDLHandleKeypress(struct mCoreThread* context, struct mSDLPlayer* 
 			context->core->clearKeys(context->core, 1 << key);
 		}
 		mCoreThreadContinue(context);
+		return;
+	}
+	if (context->netplay) {
+		if (event->type == SDL_KEYDOWN) {
+			if ((modifiers & GUI_MOD) && (modifiers & GUI_MOD) == modifiers) {
+#if SDL_VERSION_ATLEAST(3, 0, 0)
+				if (keycode == SDLK_F) {
+					sdlContext->fullscreen = !sdlContext->fullscreen;
+					SDL_SetWindowFullscreen(sdlContext->window, sdlContext->fullscreen);
+					sdlContext->windowUpdated = 1;
+				}
+#elif SDL_VERSION_ATLEAST(2, 0, 0)
+				if (keycode == SDLK_f) {
+					SDL_SetWindowFullscreen(sdlContext->window, sdlContext->fullscreen ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+					sdlContext->fullscreen = !sdlContext->fullscreen;
+					sdlContext->windowUpdated = 1;
+				}
+#endif
+			}
+		}
 		return;
 	}
 	if (keycode == SDLK_TAB) {
@@ -720,6 +749,7 @@ static void _mSDLHandleKeypress(struct mCoreThread* context, struct mSDLPlayer* 
 				case SDLK_F9:
 					mCoreThreadInterrupt(context);
 					mCoreLoadState(context->core, keycode - SDLK_F1 + 1, SAVESTATE_SCREENSHOT | SAVESTATE_RTC);
+					mCoreThreadRunAheadMarkDirty(context);
 					mCoreThreadContinue(context);
 					break;
 				default:
@@ -739,6 +769,14 @@ static void _mSDLHandleControllerButton(struct mCoreThread* context, struct mSDL
 		return;
 	}
 
+	if (context->netplay) {
+		if (event->type == SDL_CONTROLLERBUTTONDOWN) {
+			mCoreNetplayAddLocalKeys(context->netplay, (uint16_t) (1u << key));
+		} else {
+			mCoreNetplayClearLocalKeys(context->netplay, (uint16_t) (1u << key));
+		}
+		return;
+	}
 	mCoreThreadInterrupt(context);
 	if (event->type == SDL_CONTROLLERBUTTONDOWN) {
 		context->core->addKeys(context->core, 1 << key);
@@ -756,6 +794,11 @@ static void _mSDLHandleControllerAxis(struct mCoreThread* context, struct mSDLPl
 		newKeys |= 1 << key;
 	}
 	clearKeys &= ~newKeys;
+	if (context->netplay) {
+		mCoreNetplayClearLocalKeys(context->netplay, (uint16_t) clearKeys);
+		mCoreNetplayAddLocalKeys(context->netplay, (uint16_t) newKeys);
+		return;
+	}
 	mCoreThreadInterrupt(context);
 	context->core->clearKeys(context->core, clearKeys);
 	context->core->addKeys(context->core, newKeys);
@@ -779,6 +822,14 @@ static void _mSDLHandleJoyButton(struct mCoreThread* context, struct mSDLPlayer*
 		return;
 	}
 
+	if (context->netplay) {
+		if (event->type == SDL_JOYBUTTONDOWN) {
+			mCoreNetplayAddLocalKeys(context->netplay, (uint16_t) (1u << key));
+		} else {
+			mCoreNetplayClearLocalKeys(context->netplay, (uint16_t) (1u << key));
+		}
+		return;
+	}
 	mCoreThreadInterrupt(context);
 	if (event->type == SDL_JOYBUTTONDOWN) {
 		context->core->addKeys(context->core, 1 << key);
@@ -796,6 +847,11 @@ static void _mSDLHandleJoyHat(struct mCoreThread* context, struct mSDLPlayer* sd
 
 	int keys = mInputMapHat(sdlContext->bindings, SDL_BINDING_BUTTON, event->hat, event->value);
 
+	if (context->netplay) {
+		mCoreNetplayClearLocalKeys(context->netplay, (uint16_t) (allKeys ^ keys));
+		mCoreNetplayAddLocalKeys(context->netplay, (uint16_t) keys);
+		return;
+	}
 	mCoreThreadInterrupt(context);
 	context->core->clearKeys(context->core, allKeys ^ keys);
 	context->core->addKeys(context->core, keys);
@@ -810,6 +866,11 @@ static void _mSDLHandleJoyAxis(struct mCoreThread* context, struct mSDLPlayer* s
 		newKeys |= 1 << key;
 	}
 	clearKeys &= ~newKeys;
+	if (context->netplay) {
+		mCoreNetplayClearLocalKeys(context->netplay, (uint16_t) clearKeys);
+		mCoreNetplayAddLocalKeys(context->netplay, (uint16_t) newKeys);
+		return;
+	}
 	mCoreThreadInterrupt(context);
 	context->core->clearKeys(context->core, clearKeys);
 	context->core->addKeys(context->core, newKeys);

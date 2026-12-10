@@ -22,6 +22,13 @@ struct mArguments {
 	char* bios;
 	int logLevel;
 	int frameskip;
+	int runAheadFrames;
+
+	int netplayHostPort;
+	char* netplayJoin;
+	char* remoteRom;
+	int netplayDelay;
+	int netplayMaxRollback;
 
 	struct Table configOverrides;
 

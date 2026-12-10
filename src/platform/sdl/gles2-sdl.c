@@ -33,7 +33,8 @@ bool mSDLGLES2Init(struct mSDLRenderer* renderer) {
 	posix_memalign((void**) &renderer->outputBuffer, 16, size);
 #endif
 	memset(renderer->outputBuffer, 0, size);
-	renderer->core->setVideoBuffer(renderer->core, renderer->outputBuffer, renderer->width);
+	renderer->outputBufferStride = renderer->width;
+	renderer->core->setVideoBuffer(renderer->core, renderer->outputBuffer, renderer->outputBufferStride);
 
 	mGLES2ContextCreate(&renderer->gl2);
 	renderer->gl2.d.user = renderer;

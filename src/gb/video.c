@@ -283,6 +283,8 @@ void GBVideoInit(struct GBVideo* video) {
 	video->renderer = NULL;
 	video->vram = anonymousMemoryMap(GB_SIZE_VRAM);
 	video->frameskip = 0;
+	video->suppressVideo = false;
+	video->suppressFramePost = false;
 
 	video->modeEvent.context = video;
 	video->modeEvent.name = "GB Video Mode";
@@ -680,11 +682,15 @@ void _updateFrameCount(struct mTiming* timing, void* context, uint32_t cyclesLat
 
 	--video->frameskipCounter;
 	if (video->frameskipCounter < 0) {
-		video->renderer->finishFrame(video->renderer);
+		if (!video->suppressVideo) {
+			video->renderer->finishFrame(video->renderer);
+		}
 		video->frameskipCounter = video->frameskip;
 	}
 	GBFrameEnded(video->p);
-	mCoreSyncPostFrame(video->p->sync);
+	if (!video->suppressFramePost) {
+		mCoreSyncPostFrame(video->p->sync);
+	}
 	++video->frameCounter;
 	GBInterrupt(video->p);
 
@@ -722,7 +728,7 @@ void GBVideoProcessDots(struct GBVideo* video, uint32_t cyclesLate) {
 	if (oldX < 0) {
 		oldX = 0;
 	}
-	if (video->frameskipCounter <= 0) {
+	if (!video->suppressVideo && video->frameskipCounter <= 0) {
 		video->renderer->drawRange(video->renderer, oldX, video->x, video->ly);
 	}
 }

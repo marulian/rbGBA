@@ -42,6 +42,8 @@ void GBAAudioInit(struct GBAAudio* audio, size_t samples) {
 
 	audio->forceDisableChA = false;
 	audio->forceDisableChB = false;
+	audio->suppressOutput = false;
+	audio->suppressInterrupt = false;
 	audio->masterVolume = GBA_AUDIO_VOLUME_MAX;
 	audio->sampleInterval = GBA_ARM7TDMI_FREQUENCY / 0x8000;
 }
@@ -414,26 +416,28 @@ static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate) {
 	memset(audio->chA.samples, audio->chA.samples[samples - 1], sizeof(audio->chA.samples));
 	memset(audio->chB.samples, audio->chB.samples[samples - 1], sizeof(audio->chB.samples));
 
-	mCoreSyncLockAudio(audio->p->sync);
-	mAudioBufferWrite(&audio->psg.buffer, (int16_t*) audio->currentSamples, samples);
-	if (audio->p->stream) {
-		if (audio->p->stream->postAudioFrame) {
-			int i;
-			for (i = 0; i < samples; ++i) {
-				audio->p->stream->postAudioFrame(audio->p->stream, audio->currentSamples[i].left,audio->currentSamples[i].right);
+	if (!audio->suppressOutput) {
+		mCoreSyncLockAudio(audio->p->sync);
+		mAudioBufferWrite(&audio->psg.buffer, (int16_t*) audio->currentSamples, samples);
+		if (audio->p->stream) {
+			if (audio->p->stream->postAudioFrame) {
+				int i;
+				for (i = 0; i < samples; ++i) {
+					audio->p->stream->postAudioFrame(audio->p->stream, audio->currentSamples[i].left,audio->currentSamples[i].right);
+				}
+			}
+			if (audio->p->stream->postAudioBuffer) {
+				unsigned produced = mAudioBufferAvailable(&audio->psg.buffer);
+				bool wait = produced >= audio->samples;
+				if (wait) {
+					audio->p->stream->postAudioBuffer(audio->p->stream, &audio->psg.buffer);
+				}
 			}
 		}
-		if (audio->p->stream->postAudioBuffer) {
-			unsigned produced = mAudioBufferAvailable(&audio->psg.buffer);
-			bool wait = produced >= audio->samples;
-			if (wait) {
-				audio->p->stream->postAudioBuffer(audio->p->stream, &audio->psg.buffer);
-			}
+		if (!mCoreSyncProduceAudio(audio->p->sync, &audio->psg.buffer) && !audio->suppressInterrupt) {
+			// Interrupted
+			GBAInterrupt(audio->p);
 		}
-	}
-	if (!mCoreSyncProduceAudio(audio->p->sync, &audio->psg.buffer)) {
-		// Interrupted
-		GBAInterrupt(audio->p);
 	}
 	mTimingSchedule(timing, &audio->sampleEvent, SAMPLE_INTERVAL - cyclesLate);
 }

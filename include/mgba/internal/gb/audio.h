@@ -204,6 +204,7 @@ struct GBAudio {
 
 	size_t samples;
 	bool forceDisableCh[4];
+	bool suppressOutput;
 	int masterVolume;
 };
 

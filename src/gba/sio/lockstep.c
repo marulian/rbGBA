@@ -77,7 +77,7 @@ struct GBASIOLockstepSerializedState {
 static_assert(offsetof(struct GBASIOLockstepSerializedState, driver) == 0x10, "GBA lockstep savestate driver offset wrong");
 static_assert(offsetof(struct GBASIOLockstepSerializedState, player) == 0x30, "GBA lockstep savestate player offset wrong");
 static_assert(offsetof(struct GBASIOLockstepSerializedState, coordinator) == 0x1C0, "GBA lockstep savestate coordinator offset wrong");
-static_assert(sizeof(struct GBASIOLockstepSerializedState) == 0x1F0, "GBA lockstep savestate struct sized wrong");
+static_assert(sizeof(struct GBASIOLockstepSerializedState) == GBA_SIO_LOCKSTEP_STATE_SIZE, "GBA lockstep savestate struct sized wrong");
 
 static bool GBASIOLockstepDriverInit(struct GBASIODriver* driver);
 static void GBASIOLockstepDriverDeinit(struct GBASIODriver* driver);
@@ -206,6 +206,7 @@ static void GBASIOLockstepDriverReset(struct GBASIODriver* driver) {
 		for (i = 0; i < MAX_LOCKSTEP_EVENTS - 1; ++i) {
 			player->buffer[i].next = &player->buffer[i + 1];
 		}
+		player->buffer[MAX_LOCKSTEP_EVENTS - 1].next = NULL;
 		player->freeList = &player->buffer[0];
 
 		MutexLock(&coordinator->mutex);
@@ -358,6 +359,7 @@ static bool GBASIOLockstepDriverLoadState(struct GBASIODriver* driver, const voi
 	for (i = 0; i < MAX_LOCKSTEP_EVENTS - 1; ++i) {
 		player->buffer[i].next = &player->buffer[i + 1];
 	}
+	player->buffer[MAX_LOCKSTEP_EVENTS - 1].next = NULL;
 	player->freeList = &player->buffer[0];
 	player->queue = NULL;
 
@@ -387,6 +389,7 @@ static bool GBASIOLockstepDriverLoadState(struct GBASIODriver* driver, const voi
 			break;
 		}
 	}
+	*lastEvent = NULL;
 
 	if (player->playerId == 0) {
 		LOAD_32LE(coordinator->cycle, 0, &state->coordinator.cycle);
@@ -407,10 +410,10 @@ out:
 	return !error;
 }
 
-static void GBASIOLockstepDriverSaveState(struct GBASIODriver* driver, void** stateOut, size_t* size) {
-	struct GBASIOLockstepDriver* lockstep = (struct GBASIOLockstepDriver*) driver;
+static void _GBASIOLockstepSaveStateToStruct(struct GBASIOLockstepDriver* lockstep, struct GBASIOLockstepSerializedState* state) {
+	struct GBASIODriver* driver = &lockstep->d;
 	struct GBASIOLockstepCoordinator* coordinator = lockstep->coordinator;
-	struct GBASIOLockstepSerializedState* state = calloc(1, sizeof(*state));
+	memset(state, 0, sizeof(*state));
 
 	STORE_32LE(DRIVER_STATE_VERSION, 0, &state->version);
 
@@ -435,7 +438,7 @@ static void GBASIOLockstepDriverSaveState(struct GBASIODriver* driver, void** st
 	size_t i;
 	for (i = 0; i < MAX_LOCKSTEP_EVENTS && event; ++i, event = event->next) {
 		struct GBASIOLockstepSerializedEvent* stateEvent = &state->player.events[i];
-		GBASIOLockstepSerializedEventFlags flags = GBASIOLockstepSerializedEventFlagsSetType(0, event->type);
+		GBASIOLockstepSerializedEventFlags evFlags = GBASIOLockstepSerializedEventFlagsSetType(0, event->type);
 		STORE_32LE(event->timestamp, 0, &stateEvent->timestamp);
 		STORE_32LE(event->playerId, 0, &stateEvent->playerId);
 		switch (event->type) {
@@ -450,7 +453,7 @@ static void GBASIOLockstepDriverSaveState(struct GBASIODriver* driver, void** st
 			STORE_32LE(event->finishCycle, 0, &stateEvent->finishCycle);
 			break;
 		}
-		STORE_32LE(flags, 0, &stateEvent->flags);
+		STORE_32LE(evFlags, 0, &stateEvent->flags);
 	}
 	flags = GBASIOLockstepSerializedFlagsSetNumEvents(flags, i);
 
@@ -468,8 +471,49 @@ static void GBASIOLockstepDriverSaveState(struct GBASIODriver* driver, void** st
 	MutexUnlock(&lockstep->coordinator->mutex);
 
 	STORE_32LE(flags, 0, &state->flags);
+}
+
+static void GBASIOLockstepDriverSaveState(struct GBASIODriver* driver, void** stateOut, size_t* size) {
+	struct GBASIOLockstepDriver* lockstep = (struct GBASIOLockstepDriver*) driver;
+	struct GBASIOLockstepSerializedState* state = calloc(1, sizeof(*state));
+	if (!state) {
+		*stateOut = NULL;
+		*size = 0;
+		return;
+	}
+	_GBASIOLockstepSaveStateToStruct(lockstep, state);
 	*stateOut = state;
 	*size = sizeof(*state);
+}
+
+size_t GBASIOLockstepDriverSaveStateInPlace(struct GBASIODriver* driver, void* outBuffer, size_t capacity) {
+	if (!driver || !outBuffer || capacity < sizeof(struct GBASIOLockstepSerializedState)) {
+		return 0;
+	}
+	_GBASIOLockstepSaveStateToStruct((struct GBASIOLockstepDriver*) driver, (struct GBASIOLockstepSerializedState*) outBuffer);
+	return sizeof(struct GBASIOLockstepSerializedState);
+}
+
+bool GBASIOLockstepDriverLoadStateInPlace(struct GBASIODriver* driver, const void* inBuffer, size_t size) {
+	if (!driver || !inBuffer) {
+		return false;
+	}
+	return GBASIOLockstepDriverLoadState(driver, inBuffer, size);
+}
+
+int32_t GBASIOLockstepDriverCurrentTime(struct GBASIOLockstepDriver* driver) {
+	if (!driver || !driver->d.p || !driver->d.p->p) {
+		return 0;
+	}
+	struct GBASIOLockstepCoordinator* coordinator = driver->coordinator;
+	if (!coordinator || !driver->lockstepId) {
+		return mTimingCurrentTime(&driver->d.p->p->timing);
+	}
+	MutexLock(&coordinator->mutex);
+	struct GBASIOLockstepPlayer* player = TableLookup(&coordinator->players, driver->lockstepId);
+	int32_t t = player ? GBASIOLockstepTime(player) : mTimingCurrentTime(&driver->d.p->p->timing);
+	MutexUnlock(&coordinator->mutex);
+	return t;
 }
 
 static void GBASIOLockstepDriverSetMode(struct GBASIODriver* driver, enum GBASIOMode mode) {
@@ -1014,6 +1058,11 @@ void _lockstepEvent(struct mTiming* timing, void* context, uint32_t cyclesLate) 
 
 	mASSERT_DEBUG(nextEvent > 0);
 	mTimingSchedule(timing, &lockstep->event, nextEvent);
+	if (lockstep->user && lockstep->user->yield) {
+		lockstep->user->yield(lockstep->user);
+		lockstep->d.p->p->cpu->nextEvent = 0;
+		GBAInterrupt(lockstep->d.p->p);
+	}
 }
 
 int32_t GBASIOLockstepTime(struct GBASIOLockstepPlayer* player) {

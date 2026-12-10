@@ -31,6 +31,10 @@ struct mCore;
 struct mSDLRenderer {
 	struct mCore* core;
 	mColor* outputBuffer;
+	size_t outputBufferStride;
+	bool ownOutputBuffer;
+	bool useNetplay;
+	int netplayRunAheadFrames;
 
 	struct mSDLAudio audio;
 	struct mSDLEvents events;

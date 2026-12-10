@@ -231,10 +231,13 @@ void GBASavedataForceType(struct GBASavedata* savedata, enum GBASavedataType typ
 	}
 	if (savedata->type != GBA_SAVEDATA_AUTODETECT) {
 		struct VFile* vf = savedata->vf;
+		struct VFile* realVf = savedata->realVf;
 		int mapMode = savedata->mapMode;
 		bool maskWriteback = savedata->maskWriteback;
+		savedata->realVf = NULL;
 		GBASavedataDeinit(savedata);
 		GBASavedataInit(savedata, vf);
+		savedata->realVf = realVf ? realVf : vf;
 		savedata->mapMode = mapMode;
 		savedata->maskWriteback = maskWriteback;
 	}
