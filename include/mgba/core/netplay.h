@@ -78,7 +78,20 @@ struct mCoreDualGBASnapshot {
 	struct GBAudioSquareChannel psgCh2[2];
 	struct GBAudioWaveChannel psgCh3[2];
 	struct GBAudioNoiseChannel psgCh4[2];
+	uint16_t soundcntX[2];
+	bool psgPlaying[2][4];
+	bool psgEnable[2];
+	int psgFrame[2];
+	bool psgSkipFrame[2];
+	int32_t audioLastSample[2];
+	unsigned audioSampleIndex[2];
+	unsigned videoStallMask[2];
 	struct GBADMA dma[2][4];
+	int activeDMA[2];
+	int performingDMA[2];
+	bool cpuBlocked[2];
+	bool dmaEventScheduled[2];
+	int32_t dmaEventWhen[2];
 	enum GBASIOMode sioMode[2];
 	uint16_t sioSiocnt[2];
 	uint16_t sioRcnt[2];
@@ -166,6 +179,7 @@ struct mCoreNetplayContext {
 	uint64_t packetsSent;
 	uint64_t packetsRecv;
 	uint64_t stallsCount;
+	uint16_t remoteRollbackCount;
 
 	Mutex inputMutex;
 	bool inputMutexInit;

@@ -11,6 +11,7 @@
 #include <mgba/feature/video-logger.h>
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/io.h>
 #include <mgba/internal/gba/memory.h>
 #include <mgba/internal/gba/savedata.h>
 #include <mgba/internal/gba/serialize.h>
@@ -110,10 +111,29 @@ static time_t _netplayRtcUnixTime(struct mRTCSource* source) {
 }
 
 static size_t _copySavedataOut(const struct GBASavedata* sd, void* dst, size_t maxBytes) {
-	if (!sd || !sd->data) {
+	if (!sd) {
 		return 0;
 	}
-	if (sd->type == GBA_SAVEDATA_AUTODETECT || sd->type == GBA_SAVEDATA_FORCE_NONE) {
+	if (sd->type == GBA_SAVEDATA_FORCE_NONE) {
+		return 0;
+	}
+	if (sd->type == GBA_SAVEDATA_AUTODETECT) {
+		if (!sd->vf) {
+			return 0;
+		}
+		ssize_t fsize = sd->vf->size(sd->vf);
+		if (fsize <= 0) {
+			return 0;
+		}
+		size_t toRead = (size_t) fsize;
+		if (toRead > maxBytes) {
+			toRead = maxBytes;
+		}
+		sd->vf->seek(sd->vf, 0, SEEK_SET);
+		ssize_t read = sd->vf->read(sd->vf, dst, toRead);
+		return read > 0 ? (size_t) read : 0;
+	}
+	if (!sd->data) {
 		return 0;
 	}
 	size_t size = GBASavedataSize(sd);
@@ -131,7 +151,17 @@ static void _restoreSavedataIn(struct GBASavedata* sd, int savedType, const void
 	if (sd->type != savedType) {
 		GBASavedataForceType(sd, (enum GBASavedataType) savedType);
 	}
-	if (size > 0 && sd->data && savedType != GBA_SAVEDATA_AUTODETECT && savedType != GBA_SAVEDATA_FORCE_NONE) {
+	if (savedType == GBA_SAVEDATA_AUTODETECT) {
+		if (sd->vf) {
+			sd->vf->truncate(sd->vf, size);
+			if (size > 0 && src) {
+				sd->vf->seek(sd->vf, 0, SEEK_SET);
+				sd->vf->write(sd->vf, src, size);
+			}
+		}
+		return;
+	}
+	if (size > 0 && sd->data && savedType != GBA_SAVEDATA_FORCE_NONE) {
 		size_t curSize = GBASavedataSize(sd);
 		size_t copySize = size < curSize ? size : curSize;
 		memcpy(sd->data, src, copySize);
@@ -288,7 +318,23 @@ void mCoreDualGBASaveSnapshotTo(struct mCoreDualGBA* dual, uint32_t frame, struc
 		snap->psgCh2[i] = gba->audio.psg.ch2;
 		snap->psgCh3[i] = gba->audio.psg.ch3;
 		snap->psgCh4[i] = gba->audio.psg.ch4;
+		snap->soundcntX[i] = gba->memory.io[GBA_REG(SOUNDCNT_X)];
+		snap->psgPlaying[i][0] = gba->audio.psg.playingCh1;
+		snap->psgPlaying[i][1] = gba->audio.psg.playingCh2;
+		snap->psgPlaying[i][2] = gba->audio.psg.playingCh3;
+		snap->psgPlaying[i][3] = gba->audio.psg.playingCh4;
+		snap->psgEnable[i] = gba->audio.psg.enable;
+		snap->psgFrame[i] = gba->audio.psg.frame;
+		snap->psgSkipFrame[i] = gba->audio.psg.skipFrame;
+		snap->audioLastSample[i] = gba->audio.lastSample;
+		snap->audioSampleIndex[i] = gba->audio.sampleIndex;
+		snap->videoStallMask[i] = gba->video.stallMask;
 		memcpy(snap->dma[i], gba->memory.dma, sizeof(snap->dma[i]));
+		snap->activeDMA[i] = gba->memory.activeDMA;
+		snap->performingDMA[i] = gba->performingDMA;
+		snap->cpuBlocked[i] = gba->cpuBlocked;
+		snap->dmaEventScheduled[i] = mTimingIsScheduled(&gba->timing, &gba->memory.dmaEvent);
+		snap->dmaEventWhen[i] = (int32_t) (gba->memory.dmaEvent.when - mTimingCurrentTime(&gba->timing));
 		snap->sioMode[i] = gba->sio.mode;
 		snap->sioSiocnt[i] = gba->sio.siocnt;
 		snap->sioRcnt[i] = gba->sio.rcnt;
@@ -346,7 +392,27 @@ bool mCoreDualGBARestoreSnapshotFrom(struct mCoreDualGBA* dual, const struct mCo
 		gba->audio.psg.ch2 = snap->psgCh2[i];
 		gba->audio.psg.ch3 = snap->psgCh3[i];
 		gba->audio.psg.ch4 = snap->psgCh4[i];
+		gba->memory.io[GBA_REG(SOUNDCNT_X)] = snap->soundcntX[i];
+		gba->audio.psg.playingCh1 = snap->psgPlaying[i][0];
+		gba->audio.psg.playingCh2 = snap->psgPlaying[i][1];
+		gba->audio.psg.playingCh3 = snap->psgPlaying[i][2];
+		gba->audio.psg.playingCh4 = snap->psgPlaying[i][3];
+		gba->audio.psg.enable = snap->psgEnable[i];
+		gba->audio.psg.frame = snap->psgFrame[i];
+		gba->audio.psg.skipFrame = snap->psgSkipFrame[i];
+		gba->audio.lastSample = snap->audioLastSample[i];
+		gba->audio.sampleIndex = snap->audioSampleIndex[i];
+		gba->video.stallMask = snap->videoStallMask[i];
 		memcpy(gba->memory.dma, snap->dma[i], sizeof(gba->memory.dma));
+		gba->memory.activeDMA = snap->activeDMA[i];
+		gba->performingDMA = snap->performingDMA[i];
+		gba->cpuBlocked = snap->cpuBlocked[i];
+		mTimingDeschedule(&gba->timing, &gba->memory.dmaEvent);
+		if (snap->dmaEventScheduled[i]) {
+			mTimingSchedule(&gba->timing, &gba->memory.dmaEvent, snap->dmaEventWhen[i]);
+		} else {
+			gba->memory.dmaEvent.when = mTimingCurrentTime(&gba->timing) + snap->dmaEventWhen[i];
+		}
 		gba->sio.mode = snap->sioMode[i];
 		gba->sio.siocnt = snap->sioSiocnt[i];
 		gba->sio.rcnt = snap->sioRcnt[i];
@@ -356,10 +422,15 @@ bool mCoreDualGBARestoreSnapshotFrom(struct mCoreDualGBA* dual, const struct mCo
 		} else {
 			gba->sio.completeEvent.when = mTimingCurrentTime(&gba->timing) + snap->sioCompleteWhen[i];
 		}
-		mTimingInterrupt(&gba->timing);
 		gba->memory.hw.rtc.lastLatch = (time_t) snap->rtcLastLatch[i];
 		gba->memory.hw.rtc.offset = (time_t) snap->rtcOffset[i];
 		_restoreSavedataIn(&gba->memory.savedata, snap->savedataType[i], snap->savedata[i], snap->savedataSize[i]);
+		if (gba->timing.reroot) {
+			gba->timing.root = gba->timing.reroot;
+			gba->timing.reroot = NULL;
+		}
+		gba->cpu->nextEvent = gba->timing.root ? (gba->timing.root->when - gba->timing.masterCycles) : INT_MAX;
+		gba->earlyExit = false;
 	}
 
 	dual->frame = snap->frame;
@@ -409,7 +480,7 @@ void mCoreDualGBAStepFrame(struct mCoreDualGBA* dual, uint16_t keys0, uint16_t k
 		if (need0 && !s0 && need1 && !s1) {
 			int32_t t0 = GBASIOLockstepDriverCurrentTime(&dual->drivers[0]);
 			int32_t t1 = GBASIOLockstepDriverCurrentTime(&dual->drivers[1]);
-			chosen = (t0 <= t1) ? 0 : 1;
+			chosen = ((int32_t) ((uint32_t) t0 - (uint32_t) t1) <= 0) ? 0 : 1;
 		} else if (need0 && !s0) {
 			chosen = 0;
 		} else if (need1 && !s1) {
@@ -998,7 +1069,9 @@ static void _sendInputPacket(struct mCoreNetplayContext* ctx, uint32_t schedFram
 	STORE_32LE(ctx->dual.frame, 8, body);
 	STORE_32LE(csFrame, 12, body);
 	STORE_32LE(csCrc, 16, body);
+	uint16_t rbCap = (ctx->rollbackCount > 0xFFFFu) ? 0xFFFFu : (uint16_t) ctx->rollbackCount;
 	body[20] = count;
+	STORE_16LE(rbCap, 22, body);
 	for (uint8_t i = 0; i < count; ++i) {
 		STORE_16LE(packedKeys[i], 24 + i * 2, body);
 	}
@@ -1013,13 +1086,13 @@ static void _logDesyncDiag(struct mCoreNetplayContext* ctx, uint32_t frame, uint
 	if (snap->valid && snap->frame == frame) {
 		uint32_t c0 = crc32(0, snap->coreState[0], mCORE_NETPLAY_GBA_STATE_SIZE);
 		uint32_t c1 = crc32(0, snap->coreState[1], mCORE_NETPLAY_GBA_STATE_SIZE);
-		mLOG(STATUS, ERROR, "Netplay DESYNC detected at frame %u! local=%08X remote=%08X (slot0=%08X slot1=%08X rollbacks=%llu stalls=%llu)",
+		mLOG(STATUS, ERROR, "Netplay DESYNC detected at frame %u! local=%08X remote=%08X (slot0=%08X slot1=%08X rollbacks=%llu remoteRollbacks=%u stalls=%llu)",
 		     frame, localCrc, remoteCrc, c0, c1,
-		     (unsigned long long) ctx->rollbackCount, (unsigned long long) ctx->stallsCount);
+		     (unsigned long long) ctx->rollbackCount, (unsigned) ctx->remoteRollbackCount, (unsigned long long) ctx->stallsCount);
 	} else {
-		mLOG(STATUS, ERROR, "Netplay DESYNC detected at frame %u! local=%08X remote=%08X (rollbacks=%llu stalls=%llu)",
+		mLOG(STATUS, ERROR, "Netplay DESYNC detected at frame %u! local=%08X remote=%08X (rollbacks=%llu remoteRollbacks=%u stalls=%llu)",
 		     frame, localCrc, remoteCrc,
-		     (unsigned long long) ctx->rollbackCount, (unsigned long long) ctx->stallsCount);
+		     (unsigned long long) ctx->rollbackCount, (unsigned) ctx->remoteRollbackCount, (unsigned long long) ctx->stallsCount);
 	}
 }
 
@@ -1095,6 +1168,9 @@ static void _drainPackets(struct mCoreNetplayContext* ctx) {
 		if (count > mCORE_NETPLAY_REDUNDANCY || (size_t) rxLen < NP_INPUT_BASE_SIZE + (size_t) count * 2) {
 			continue;
 		}
+		uint16_t remoteRb = 0;
+		LOAD_16LE(remoteRb, 22, body);
+		ctx->remoteRollbackCount = remoteRb;
 
 		ctx->haveRemotePacket = true;
 		if (lastFrame > ctx->remoteLatestFrame) {

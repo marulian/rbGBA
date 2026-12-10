@@ -505,6 +505,16 @@ void GBAAudioSerialize(const struct GBAAudio* audio, struct GBASerializedState* 
 }
 
 void GBAAudioDeserialize(struct GBAAudio* audio, const struct GBASerializedState* state) {
+	if (state->versionMagic >= 0x01000007) {
+		LOAD_32(audio->lastSample, 0, &state->audio.lastSample);
+	}
+	{
+		GBASerializedAudioFlags2 earlyFlags2;
+		LOAD_32(earlyFlags2, 0, &state->audio.gbaFlags2);
+		audio->sampleIndex = GBASerializedAudioFlags2GetSampleIndex(earlyFlags2);
+	}
+	LOAD_16(audio->p->memory.io[GBA_REG(SOUNDCNT_X)], GBA_REG_SOUNDCNT_X, state->io);
+
 	GBAudioPSGDeserialize(&audio->psg, &state->audio.psg, &state->audio.flags);
 
 	uint16_t reg;
@@ -516,6 +526,13 @@ void GBAAudioDeserialize(struct GBAAudio* audio, const struct GBASerializedState
 	GBAIOWrite(audio->p, GBA_REG_SOUND3CNT_X, reg & 0x7FFF);
 	LOAD_16(reg, GBA_REG_SOUND4CNT_HI, state->io);
 	GBAIOWrite(audio->p, GBA_REG_SOUND4CNT_HI, reg & 0x7FFF);
+
+	LOAD_16(audio->p->memory.io[GBA_REG(SOUNDCNT_X)], GBA_REG_SOUNDCNT_X, state->io);
+	audio->psg.playingCh1 = !!(*audio->psg.nr52 & 0x0001);
+	audio->psg.playingCh2 = !!(*audio->psg.nr52 & 0x0002);
+	audio->psg.playingCh3 = !!(*audio->psg.nr52 & 0x0004);
+	audio->psg.playingCh4 = !!(*audio->psg.nr52 & 0x0008);
+	audio->psg.enable = GBAudioEnableGetEnable(*audio->psg.nr52);
 
 	LOAD_32(audio->chA.internalSample, 0, &state->audio.internalA);
 	LOAD_32(audio->chB.internalSample, 0, &state->audio.internalB);

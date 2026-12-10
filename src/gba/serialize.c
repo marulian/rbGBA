@@ -229,6 +229,14 @@ bool GBADeserialize(struct GBA* gba, const struct GBASerializedState* state) {
 
 	GBAVideoDeserialize(&gba->video, state);
 	GBAMemoryDeserialize(&gba->memory, state);
+	if (state->versionMagic >= 0x01000007) {
+		LOAD_32(gba->audio.lastSample, 0, &state->audio.lastSample);
+	}
+	{
+		GBASerializedAudioFlags2 audioFlags2;
+		LOAD_32(audioFlags2, 0, &state->audio.gbaFlags2);
+		gba->audio.sampleIndex = GBASerializedAudioFlags2GetSampleIndex(audioFlags2);
+	}
 	GBAIODeserialize(gba, state);
 	GBAAudioDeserialize(&gba->audio, state);
 	GBASavedataDeserialize(&gba->memory.savedata, state);

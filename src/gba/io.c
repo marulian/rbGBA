@@ -1038,7 +1038,11 @@ void GBAIODeserialize(struct GBA* gba, const struct GBASerializedState* state) {
 		}
 	}
 	if (state->versionMagic >= 0x01000006) {
-		GBAIOWrite(gba, GBA_REG_EXWAITCNT_HI, gba->memory.io[GBA_REG(INTERNAL_EXWAITCNT_HI)]);
+		uint16_t reg;
+		LOAD_16(reg, GBA_REG_INTERNAL_EXWAITCNT_LO, state->io);
+		gba->memory.io[GBA_REG(INTERNAL_EXWAITCNT_LO)] = reg;
+		LOAD_16(reg, GBA_REG_INTERNAL_EXWAITCNT_HI, state->io);
+		GBAIOWrite(gba, GBA_REG_EXWAITCNT_HI, reg);
 	}
 
 	uint32_t when;

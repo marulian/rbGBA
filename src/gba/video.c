@@ -247,7 +247,7 @@ uint16_t GBAVideoWriteDISPSTAT(struct GBAVideo* video, uint16_t value) {
 	return dispstat;
 }
 
-static unsigned _calculateStallMask(struct GBA* gba, unsigned dispcnt) {
+static unsigned _calculateStallMaskFromRegs(unsigned dispcnt, uint16_t bg0cnt, uint16_t bg1cnt, uint16_t bg2cnt, uint16_t bg3cnt) {
 	unsigned mask = 0;
 
 	if (GBARegisterDISPCNTIsForcedBlank(dispcnt)) {
@@ -257,28 +257,28 @@ static unsigned _calculateStallMask(struct GBA* gba, unsigned dispcnt) {
 	switch (GBARegisterDISPCNTGetMode(dispcnt)) {
 	case 0:
 		if (GBARegisterDISPCNTIsBg0Enable(dispcnt)) {
-			if (GBARegisterBGCNTIs256Color(gba->memory.io[GBA_REG(BG0CNT)])) {
+			if (GBARegisterBGCNTIs256Color(bg0cnt)) {
 				mask |= GBA_VSTALL_T8(0);
 			} else {
 				mask |= GBA_VSTALL_T4(0);
 			}
 		}
 		if (GBARegisterDISPCNTIsBg1Enable(dispcnt)) {
-			if (GBARegisterBGCNTIs256Color(gba->memory.io[GBA_REG(BG1CNT)])) {
+			if (GBARegisterBGCNTIs256Color(bg1cnt)) {
 				mask |= GBA_VSTALL_T8(1);
 			} else {
 				mask |= GBA_VSTALL_T4(1);
 			}
 		}
 		if (GBARegisterDISPCNTIsBg2Enable(dispcnt)) {
-			if (GBARegisterBGCNTIs256Color(gba->memory.io[GBA_REG(BG2CNT)])) {
+			if (GBARegisterBGCNTIs256Color(bg2cnt)) {
 				mask |= GBA_VSTALL_T8(2);
 			} else {
 				mask |= GBA_VSTALL_T4(2);
 			}
 		}
 		if (GBARegisterDISPCNTIsBg3Enable(dispcnt)) {
-			if (GBARegisterBGCNTIs256Color(gba->memory.io[GBA_REG(BG3CNT)])) {
+			if (GBARegisterBGCNTIs256Color(bg3cnt)) {
 				mask |= GBA_VSTALL_T8(3);
 			} else {
 				mask |= GBA_VSTALL_T4(3);
@@ -287,14 +287,14 @@ static unsigned _calculateStallMask(struct GBA* gba, unsigned dispcnt) {
 		break;
 	case 1:
 		if (GBARegisterDISPCNTIsBg0Enable(dispcnt)) {
-			if (GBARegisterBGCNTIs256Color(gba->memory.io[GBA_REG(BG0CNT)])) {
+			if (GBARegisterBGCNTIs256Color(bg0cnt)) {
 				mask |= GBA_VSTALL_T8(0);
 			} else {
 				mask |= GBA_VSTALL_T4(0);
 			}
 		}
 		if (GBARegisterDISPCNTIsBg1Enable(dispcnt)) {
-			if (GBARegisterBGCNTIs256Color(gba->memory.io[GBA_REG(BG1CNT)])) {
+			if (GBARegisterBGCNTIs256Color(bg1cnt)) {
 				mask |= GBA_VSTALL_T8(1);
 			} else {
 				mask |= GBA_VSTALL_T4(1);
@@ -323,6 +323,16 @@ static unsigned _calculateStallMask(struct GBA* gba, unsigned dispcnt) {
 		break;
 	}
 	return mask;
+}
+
+static unsigned _calculateStallMask(struct GBA* gba, unsigned dispcnt) {
+	return _calculateStallMaskFromRegs(
+		dispcnt,
+		gba->memory.io[GBA_REG(BG0CNT)],
+		gba->memory.io[GBA_REG(BG1CNT)],
+		gba->memory.io[GBA_REG(BG2CNT)],
+		gba->memory.io[GBA_REG(BG3CNT)]
+	);
 }
 
 static void GBAVideoDummyRendererInit(struct GBAVideoRenderer* renderer) {
@@ -473,7 +483,8 @@ void GBAVideoDeserialize(struct GBAVideo* video, const struct GBASerializedState
 	video->stallMask = 0;
 	int32_t flags;
 	LOAD_32(flags, 0, &state->video.flags);
-	GBARegisterDISPSTAT dispstat = state->io[GBA_REG(DISPSTAT)];
+	GBARegisterDISPSTAT dispstat;
+	LOAD_16(dispstat, GBA_REG_DISPSTAT, state->io);
 	switch (GBASerializedVideoFlagsGetMode(flags)) {
 	case 0:
 		if (GBARegisterDISPSTATIsInHblank(dispstat)) {
@@ -485,10 +496,17 @@ void GBAVideoDeserialize(struct GBAVideo* video, const struct GBASerializedState
 	case 1:
 		video->event.callback = _startHdraw;
 		break;
-	case 2:
+	case 2: {
+		uint16_t dispcnt, bg0cnt, bg1cnt, bg2cnt, bg3cnt;
+		LOAD_16(dispcnt, GBA_REG_DISPCNT, state->io);
+		LOAD_16(bg0cnt, GBA_REG_BG0CNT, state->io);
+		LOAD_16(bg1cnt, GBA_REG_BG1CNT, state->io);
+		LOAD_16(bg2cnt, GBA_REG_BG2CNT, state->io);
+		LOAD_16(bg3cnt, GBA_REG_BG3CNT, state->io);
 		video->event.callback = _startHblank;
-		video->stallMask = _calculateStallMask(video->p, state->io[GBA_REG(DISPCNT)]);
+		video->stallMask = _calculateStallMaskFromRegs(dispcnt, bg0cnt, bg1cnt, bg2cnt, bg3cnt);
 		break;
+	}
 	case 3:
 		video->event.callback = _startHdraw;
 		break;
