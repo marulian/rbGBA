@@ -18,6 +18,7 @@
 #include <mgba-util/crc32.h>
 #include <mgba-util/memory.h>
 #include <mgba-util/vfs.h>
+#include <stdio.h>
 
 #ifndef _WIN32
 #include <time.h>
@@ -26,16 +27,22 @@
 static_assert(sizeof(struct GBASerializedState) == mCORE_NETPLAY_GBA_STATE_SIZE, "Unexpected GBASerializedState size");
 
 #define NP_HEADER_SIZE 12
-#define NP_HELLO_SIZE (NP_HEADER_SIZE + 28)
-#define NP_REJECT_SIZE (NP_HEADER_SIZE + 4)
+#define NP_HELLO_SIZE (NP_HEADER_SIZE + 36)
+#define NP_HELLO_ACK_SIZE (NP_HEADER_SIZE + 32)
+#define NP_REJECT_SIZE (NP_HEADER_SIZE + 8)
+#define NP_LOBBY_WAIT_SIZE (NP_HEADER_SIZE + 4)
+#define NP_LOBBY_READY_SIZE NP_HEADER_SIZE
 #define NP_SAVE_HEADER_SIZE 44
 #define NP_SAVE_CHUNK_MAX_PKT (NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE + mCORE_NETPLAY_SAVE_CHUNK)
 #define NP_SAVE_ACK_SIZE (NP_HEADER_SIZE + 20)
-#define NP_START_SIZE (NP_HEADER_SIZE + 8)
+#define NP_START_SIZE (NP_HEADER_SIZE + 12)
 #define NP_START_ACK_SIZE NP_HEADER_SIZE
 #define NP_INPUT_BASE_SIZE (NP_HEADER_SIZE + 24)
 #define NP_INPUT_MAX_PKT (NP_INPUT_BASE_SIZE + mCORE_NETPLAY_REDUNDANCY * 2)
-#define NP_BYE_SIZE NP_HEADER_SIZE
+#define NP_RELAY_BASE_SIZE (NP_HEADER_SIZE + 16)
+#define NP_RELAY_SLOT_BASE_SIZE 16
+#define NP_RELAY_MAX_PKT (NP_RELAY_BASE_SIZE + mCORE_NETPLAY_MAX_PLAYERS * (NP_RELAY_SLOT_BASE_SIZE + mCORE_NETPLAY_REDUNDANCY * 2))
+#define NP_BYE_SIZE (NP_HEADER_SIZE + 4)
 
 enum mCoreNetplayPacketType {
 	NP_PKT_HELLO = 1,
@@ -47,15 +54,19 @@ enum mCoreNetplayPacketType {
 	NP_PKT_START_ACK = 7,
 	NP_PKT_INPUT = 8,
 	NP_PKT_BYE = 9,
+	NP_PKT_LOBBY_WAIT = 10,
+	NP_PKT_LOBBY_READY = 11,
+	NP_PKT_RELAY_INPUT = 12,
 };
 
 enum mCoreNetplayRejectReason {
 	NP_REJECT_VERSION = 1,
 	NP_REJECT_PLATFORM = 2,
-	NP_REJECT_SLOT0_ROM = 3,
-	NP_REJECT_SLOT1_ROM = 4,
-	NP_REJECT_BIOS = 5,
-	NP_REJECT_SKIP_BIOS = 6,
+	NP_REJECT_SLOT_ROM = 3,
+	NP_REJECT_BIOS = 4,
+	NP_REJECT_SKIP_BIOS = 5,
+	NP_REJECT_SESSION_FULL = 6,
+	NP_REJECT_SLOT_TAKEN = 7,
 };
 
 static uint64_t _nowMs(void) {
@@ -66,6 +77,16 @@ static uint64_t _nowMs(void) {
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) (ts.tv_nsec / 1000000ULL);
 #endif
+}
+
+static bool _addressEqual(const struct Address* a, const struct Address* b) {
+	if (!a || !b || a->version != b->version) {
+		return false;
+	}
+	if (a->version == IPV4) {
+		return a->ipv4 == b->ipv4;
+	}
+	return memcmp(a->ipv6, b->ipv6, sizeof(a->ipv6)) == 0;
 }
 
 static void _setCoreSuppression(struct mCore* core, bool suppressVideo, bool suppressFramePost, bool suppressAudio) {
@@ -105,9 +126,9 @@ static void _netplayYield(struct mLockstepUser* user) {
 
 static time_t _netplayRtcUnixTime(struct mRTCSource* source) {
 	struct mNetplayRTCSource* rtc = (struct mNetplayRTCSource*) source;
-	const struct mCoreDualGBA* dual = rtc->owner;
-	int64_t elapsedSec = ((int64_t) dual->frame * (int64_t) VIDEO_TOTAL_LENGTH) / (int64_t) GBA_ARM7TDMI_FREQUENCY;
-	return (time_t) (dual->sessionRtcEpoch + elapsedSec);
+	const struct mCoreMultiGBA* multi = rtc->owner;
+	int64_t elapsedSec = ((int64_t) multi->frame * (int64_t) VIDEO_TOTAL_LENGTH) / (int64_t) GBA_ARM7TDMI_FREQUENCY;
+	return (time_t) (multi->sessionRtcEpoch + elapsedSec);
 }
 
 static size_t _copySavedataOut(const struct GBASavedata* sd, void* dst, size_t maxBytes) {
@@ -188,23 +209,25 @@ static void _forceDeterministicCoreConfig(struct mCore* core, struct mNetplayRTC
 	gba->memory.hw.rtc.useUtc = true;
 }
 
-bool mCoreDualGBAInitEx(struct mCoreDualGBA* dual, struct mCore* core0, struct mCore* core1, int localPlayer, int64_t rtcEpoch, bool allocSnapshotRing) {
-	memset(dual, 0, sizeof(*dual));
-	if (!core0 || !core1) {
+bool mCoreMultiGBAInitEx(struct mCoreMultiGBA* multi, struct mCore* const* cores, int numPlayers, int localPlayer, int64_t rtcEpoch, bool allocSnapshotRing) {
+	memset(multi, 0, sizeof(*multi));
+	if (!cores || numPlayers < 2 || numPlayers > mCORE_NETPLAY_MAX_PLAYERS) {
 		return false;
 	}
-	if (core0->platform(core0) != mPLATFORM_GBA || core1->platform(core1) != mPLATFORM_GBA) {
+	if (localPlayer < 0 || localPlayer >= numPlayers) {
 		return false;
 	}
-	if (localPlayer < 0 || localPlayer > 1) {
-		return false;
+	for (int i = 0; i < numPlayers; ++i) {
+		if (!cores[i] || cores[i]->platform(cores[i]) != mPLATFORM_GBA) {
+			return false;
+		}
 	}
 
 	size_t slabSize = 0;
-	struct mCoreDualGBASnapshot* snapshots = NULL;
+	struct mCoreMultiGBASnapshot* snapshots = NULL;
 	uint8_t* checksumCoreBuf = NULL;
 	if (allocSnapshotRing) {
-		slabSize = sizeof(struct mCoreDualGBASnapshot) * mCORE_NETPLAY_RING_SIZE;
+		slabSize = sizeof(struct mCoreMultiGBASnapshot) * mCORE_NETPLAY_RING_SIZE;
 		snapshots = anonymousMemoryMap(slabSize);
 		if (!snapshots) {
 			return false;
@@ -218,102 +241,124 @@ bool mCoreDualGBAInitEx(struct mCoreDualGBA* dual, struct mCore* core0, struct m
 		memset(checksumCoreBuf, 0, mCORE_NETPLAY_GBA_STATE_SIZE);
 	}
 
-	dual->cores[0] = core0;
-	dual->cores[1] = core1;
-	dual->localPlayer = localPlayer;
-	dual->sessionRtcEpoch = rtcEpoch;
-	dual->frame = 0;
-	dual->snapshots = snapshots;
-	dual->snapshotSlabSize = slabSize;
-	dual->checksumCoreBuf = checksumCoreBuf;
+	for (int i = 0; i < numPlayers; ++i) {
+		multi->cores[i] = cores[i];
+	}
+	multi->numPlayers = numPlayers;
+	multi->localPlayer = localPlayer;
+	multi->sessionRtcEpoch = rtcEpoch;
+	multi->frame = 0;
+	multi->snapshots = snapshots;
+	multi->snapshotSlabSize = slabSize;
+	multi->checksumCoreBuf = checksumCoreBuf;
 
-	for (int i = 0; i < 2; ++i) {
-		dual->rtcSources[i].owner = dual;
-		dual->rtcSources[i].d.sample = NULL;
-		dual->rtcSources[i].d.unixTime = _netplayRtcUnixTime;
-		dual->rtcSources[i].d.serialize = NULL;
-		dual->rtcSources[i].d.deserialize = NULL;
+	for (int i = 0; i < numPlayers; ++i) {
+		multi->rtcSources[i].owner = multi;
+		multi->rtcSources[i].d.sample = NULL;
+		multi->rtcSources[i].d.unixTime = _netplayRtcUnixTime;
+		multi->rtcSources[i].d.serialize = NULL;
+		multi->rtcSources[i].d.deserialize = NULL;
 
-		_forceDeterministicCoreConfig(dual->cores[i], &dual->rtcSources[i]);
-		dual->cores[i]->reset(dual->cores[i]);
-		_forceDeterministicCoreConfig(dual->cores[i], &dual->rtcSources[i]);
+		_forceDeterministicCoreConfig(multi->cores[i], &multi->rtcSources[i]);
+		multi->cores[i]->reset(multi->cores[i]);
+		_forceDeterministicCoreConfig(multi->cores[i], &multi->rtcSources[i]);
 	}
 
-	GBASIOLockstepCoordinatorInit(&dual->coordinator);
-	for (int i = 0; i < 2; ++i) {
-		dual->users[i].owner = dual;
-		dual->users[i].slot = i;
-		dual->users[i].sleeping = false;
-		memset(&dual->users[i].d, 0, sizeof(dual->users[i].d));
-		dual->users[i].d.sleep = _netplaySleep;
-		dual->users[i].d.wake = _netplayWake;
-		dual->users[i].d.requestedId = _netplayRequestedId;
-		dual->users[i].d.yield = _netplayYield;
+	GBASIOLockstepCoordinatorInit(&multi->coordinator);
+	for (int i = 0; i < numPlayers; ++i) {
+		multi->users[i].owner = multi;
+		multi->users[i].slot = i;
+		multi->users[i].sleeping = false;
+		memset(&multi->users[i].d, 0, sizeof(multi->users[i].d));
+		multi->users[i].d.sleep = _netplaySleep;
+		multi->users[i].d.wake = _netplayWake;
+		multi->users[i].d.requestedId = _netplayRequestedId;
+		multi->users[i].d.yield = _netplayYield;
 
-		GBASIOLockstepDriverCreate(&dual->drivers[i], &dual->users[i].d);
-		GBASIOLockstepCoordinatorAttach(&dual->coordinator, &dual->drivers[i]);
-		dual->cores[i]->setPeripheral(dual->cores[i], mPERIPH_GBA_LINK_PORT, &dual->drivers[i].d);
+		GBASIOLockstepDriverCreate(&multi->drivers[i], &multi->users[i].d);
+		GBASIOLockstepCoordinatorAttach(&multi->coordinator, &multi->drivers[i]);
+		multi->cores[i]->setPeripheral(multi->cores[i], mPERIPH_GBA_LINK_PORT, &multi->drivers[i].d);
 	}
 
-	int remotePlayer = 1 - localPlayer;
-	dual->cores[remotePlayer]->setSync(dual->cores[remotePlayer], NULL);
-	_setCoreSuppression(dual->cores[remotePlayer], true, true, true);
-	_setCoreSuppression(dual->cores[localPlayer], false, true, false);
+	for (int i = 0; i < numPlayers; ++i) {
+		if (i == localPlayer) {
+			_setCoreSuppression(multi->cores[i], false, true, false);
+		} else {
+			multi->cores[i]->setSync(multi->cores[i], NULL);
+			_setCoreSuppression(multi->cores[i], true, true, true);
+		}
+	}
 
-	dual->initialized = true;
+	multi->initialized = true;
 	return true;
 }
 
-bool mCoreDualGBAInit(struct mCoreDualGBA* dual, struct mCore* core0, struct mCore* core1, int localPlayer, int64_t rtcEpoch) {
-	return mCoreDualGBAInitEx(dual, core0, core1, localPlayer, rtcEpoch, true);
+bool mCoreMultiGBAInit(struct mCoreMultiGBA* multi, struct mCore* const* cores, int numPlayers, int localPlayer, int64_t rtcEpoch) {
+	return mCoreMultiGBAInitEx(multi, cores, numPlayers, localPlayer, rtcEpoch, true);
 }
 
-void mCoreDualGBADeinit(struct mCoreDualGBA* dual) {
-	if (!dual || !dual->initialized) {
+void mCoreMultiGBADeinit(struct mCoreMultiGBA* multi) {
+	if (!multi || !multi->initialized) {
 		return;
 	}
-	for (int i = 0; i < 2; ++i) {
-		if (dual->cores[i]) {
-			struct GBA* gba = dual->cores[i]->board;
+	for (int i = 0; i < multi->numPlayers; ++i) {
+		if (multi->cores[i]) {
+			struct GBA* gba = multi->cores[i]->board;
 			if (gba) {
-				if (gba->sio.driver == &dual->drivers[i].d) {
-					dual->cores[i]->setPeripheral(dual->cores[i], mPERIPH_GBA_LINK_PORT, NULL);
+				if (gba->sio.driver == &multi->drivers[i].d) {
+					multi->cores[i]->setPeripheral(multi->cores[i], mPERIPH_GBA_LINK_PORT, NULL);
 				}
 				gba->audio.suppressInterrupt = false;
 			}
-			_setCoreSuppression(dual->cores[i], false, false, false);
+			_setCoreSuppression(multi->cores[i], false, false, false);
 		}
-		if (dual->drivers[i].coordinator == &dual->coordinator) {
-			GBASIOLockstepCoordinatorDetach(&dual->coordinator, &dual->drivers[i]);
+		if (multi->drivers[i].coordinator == &multi->coordinator) {
+			GBASIOLockstepCoordinatorDetach(&multi->coordinator, &multi->drivers[i]);
 		}
 	}
-	GBASIOLockstepCoordinatorDeinit(&dual->coordinator);
+	GBASIOLockstepCoordinatorDeinit(&multi->coordinator);
 
-	if (dual->snapshots) {
-		mappedMemoryFree(dual->snapshots, dual->snapshotSlabSize);
-		dual->snapshots = NULL;
-		dual->snapshotSlabSize = 0;
+	if (multi->snapshots) {
+		mappedMemoryFree(multi->snapshots, multi->snapshotSlabSize);
+		multi->snapshots = NULL;
+		multi->snapshotSlabSize = 0;
 	}
-	free(dual->checksumCoreBuf);
-	dual->checksumCoreBuf = NULL;
-	dual->initialized = false;
+	free(multi->checksumCoreBuf);
+	multi->checksumCoreBuf = NULL;
+	multi->initialized = false;
 }
 
-void mCoreDualGBASaveSnapshotTo(struct mCoreDualGBA* dual, uint32_t frame, struct mCoreDualGBASnapshot* snap) {
-	if (!dual || !dual->initialized || !snap) {
+static bool _eventPrecedes(const struct mTiming* timing, const struct mTimingEvent* a, const struct mTimingEvent* b) {
+	const struct mTimingEvent* cur = timing->root ? timing->root : timing->reroot;
+	while (cur) {
+		if (cur == a) {
+			return true;
+		}
+		if (cur == b) {
+			return false;
+		}
+		cur = cur->next;
+	}
+	return false;
+}
+
+void mCoreMultiGBASaveSnapshotTo(struct mCoreMultiGBA* multi, uint32_t frame, struct mCoreMultiGBASnapshot* snap) {
+	if (!multi || !multi->initialized || !snap) {
 		return;
 	}
+	int n = multi->numPlayers;
 	snap->frame = frame;
+	snap->numPlayers = n;
 	snap->valid = true;
 
-	memset(snap->coreState, 0, sizeof(snap->coreState));
-	memset(snap->lockstepState, 0, sizeof(snap->lockstepState));
+	for (int i = 0; i < n; ++i) {
+		memset(snap->coreState[i], 0, mCORE_NETPLAY_GBA_STATE_SIZE);
+		memset(snap->lockstepState[i], 0, GBA_SIO_LOCKSTEP_STATE_SIZE);
 
-	for (int i = 0; i < 2; ++i) {
-		struct GBA* gba = dual->cores[i]->board;
-		dual->cores[i]->saveState(dual->cores[i], snap->coreState[i]);
-		GBASIOLockstepDriverSaveStateInPlace(&dual->drivers[i].d, snap->lockstepState[i], GBA_SIO_LOCKSTEP_STATE_SIZE);
-		snap->sleeping[i] = dual->users[i].sleeping;
+		struct GBA* gba = multi->cores[i]->board;
+		multi->cores[i]->saveState(multi->cores[i], snap->coreState[i]);
+		GBASIOLockstepDriverSaveStateInPlace(&multi->drivers[i].d, snap->lockstepState[i], GBA_SIO_LOCKSTEP_STATE_SIZE);
+		snap->sleeping[i] = multi->users[i].sleeping;
 		snap->psgCh1[i] = gba->audio.psg.ch1;
 		snap->psgCh2[i] = gba->audio.psg.ch2;
 		snap->psgCh3[i] = gba->audio.psg.ch3;
@@ -339,7 +384,12 @@ void mCoreDualGBASaveSnapshotTo(struct mCoreDualGBA* dual, uint32_t frame, struc
 		snap->sioSiocnt[i] = gba->sio.siocnt;
 		snap->sioRcnt[i] = gba->sio.rcnt;
 		snap->sioCompleteScheduled[i] = mTimingIsScheduled(&gba->timing, &gba->sio.completeEvent);
+		snap->sioCompleteBeforeLockstep[i] = snap->sioCompleteScheduled[i] &&
+		    _eventPrecedes(&gba->timing, &gba->sio.completeEvent, &multi->drivers[i].event);
 		snap->sioCompleteWhen[i] = (int32_t) (gba->sio.completeEvent.when - mTimingCurrentTime(&gba->timing));
+		snap->cpuPrefetch[i][0] = gba->cpu->prefetch[0];
+		snap->cpuPrefetch[i][1] = gba->cpu->prefetch[1];
+		snap->biosPrefetch[i] = gba->memory.biosPrefetch;
 		snap->rtcLastLatch[i] = (int64_t) gba->memory.hw.rtc.lastLatch;
 		snap->rtcOffset[i] = (int64_t) gba->memory.hw.rtc.offset;
 		snap->savedataType[i] = (int) gba->memory.savedata.type;
@@ -347,47 +397,53 @@ void mCoreDualGBASaveSnapshotTo(struct mCoreDualGBA* dual, uint32_t frame, struc
 	}
 }
 
-void mCoreDualGBASaveSnapshot(struct mCoreDualGBA* dual, uint32_t frame) {
-	if (!dual || !dual->initialized || !dual->snapshots) {
+void mCoreMultiGBASaveSnapshot(struct mCoreMultiGBA* multi, uint32_t frame) {
+	if (!multi || !multi->initialized || !multi->snapshots) {
 		return;
 	}
-	mCoreDualGBASaveSnapshotTo(dual, frame, &dual->snapshots[frame % mCORE_NETPLAY_RING_SIZE]);
+	mCoreMultiGBASaveSnapshotTo(multi, frame, &multi->snapshots[frame % mCORE_NETPLAY_RING_SIZE]);
 }
 
-bool mCoreDualGBARestoreSnapshotFrom(struct mCoreDualGBA* dual, const struct mCoreDualGBASnapshot* snap) {
-	if (!dual || !dual->initialized || !snap || !snap->valid) {
+bool mCoreMultiGBARestoreSnapshotFrom(struct mCoreMultiGBA* multi, const struct mCoreMultiGBASnapshot* snap) {
+	if (!multi || !multi->initialized || !snap || !snap->valid || snap->numPlayers != multi->numPlayers) {
 		return false;
 	}
+	int n = multi->numPlayers;
 
-	struct GBASIODriver* savedDrivers[2] = {
-		((struct GBA*) dual->cores[0]->board)->sio.driver,
-		((struct GBA*) dual->cores[1]->board)->sio.driver,
-	};
-	for (int i = 0; i < 2; ++i) {
-		((struct GBA*) dual->cores[i]->board)->sio.driver = NULL;
+	struct GBASIODriver* savedDrivers[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+	for (int i = 0; i < n; ++i) {
+		savedDrivers[i] = ((struct GBA*) multi->cores[i]->board)->sio.driver;
+		((struct GBA*) multi->cores[i]->board)->sio.driver = NULL;
 	}
 
 	bool loadOk = true;
-	for (int i = 0; i < 2; ++i) {
-		if (!dual->cores[i]->loadState(dual->cores[i], snap->coreState[i])) {
+	for (int i = 0; i < n; ++i) {
+		if (!multi->cores[i]->loadState(multi->cores[i], snap->coreState[i])) {
 			loadOk = false;
 			break;
 		}
 	}
-	for (int i = 0; i < 2; ++i) {
-		((struct GBA*) dual->cores[i]->board)->sio.driver = savedDrivers[i];
+	for (int i = 0; i < n; ++i) {
+		((struct GBA*) multi->cores[i]->board)->sio.driver = savedDrivers[i];
 	}
 	if (!loadOk) {
 		return false;
 	}
 
-	// Restore player 0 first so GBASIOLockstepCoordinator shared state is restored before player 1
-	for (int i = 0; i < 2; ++i) {
-		if (!GBASIOLockstepDriverLoadStateInPlace(&dual->drivers[i].d, snap->lockstepState[i], GBA_SIO_LOCKSTEP_STATE_SIZE)) {
+	// Restore player 0 first so GBASIOLockstepCoordinator shared state is restored before secondary players
+	for (int i = 0; i < n; ++i) {
+		struct GBA* gba = multi->cores[i]->board;
+		mTimingDeschedule(&gba->timing, &gba->sio.completeEvent);
+		if (snap->sioCompleteScheduled[i] && snap->sioCompleteBeforeLockstep[i]) {
+			mTimingSchedule(&gba->timing, &gba->sio.completeEvent, snap->sioCompleteWhen[i]);
+		}
+		if (!GBASIOLockstepDriverLoadStateInPlace(&multi->drivers[i].d, snap->lockstepState[i], GBA_SIO_LOCKSTEP_STATE_SIZE)) {
 			return false;
 		}
-		dual->users[i].sleeping = snap->sleeping[i];
-		struct GBA* gba = dual->cores[i]->board;
+		multi->users[i].sleeping = snap->sleeping[i];
+		gba->cpu->prefetch[0] = snap->cpuPrefetch[i][0];
+		gba->cpu->prefetch[1] = snap->cpuPrefetch[i][1];
+		gba->memory.biosPrefetch = snap->biosPrefetch[i];
 		gba->audio.psg.ch1 = snap->psgCh1[i];
 		gba->audio.psg.ch2 = snap->psgCh2[i];
 		gba->audio.psg.ch3 = snap->psgCh3[i];
@@ -416,10 +472,9 @@ bool mCoreDualGBARestoreSnapshotFrom(struct mCoreDualGBA* dual, const struct mCo
 		gba->sio.mode = snap->sioMode[i];
 		gba->sio.siocnt = snap->sioSiocnt[i];
 		gba->sio.rcnt = snap->sioRcnt[i];
-		mTimingDeschedule(&gba->timing, &gba->sio.completeEvent);
-		if (snap->sioCompleteScheduled[i]) {
+		if (snap->sioCompleteScheduled[i] && !snap->sioCompleteBeforeLockstep[i]) {
 			mTimingSchedule(&gba->timing, &gba->sio.completeEvent, snap->sioCompleteWhen[i]);
-		} else {
+		} else if (!snap->sioCompleteScheduled[i]) {
 			gba->sio.completeEvent.when = mTimingCurrentTime(&gba->timing) + snap->sioCompleteWhen[i];
 		}
 		gba->memory.hw.rtc.lastLatch = (time_t) snap->rtcLastLatch[i];
@@ -433,86 +488,100 @@ bool mCoreDualGBARestoreSnapshotFrom(struct mCoreDualGBA* dual, const struct mCo
 		gba->earlyExit = false;
 	}
 
-	dual->frame = snap->frame;
+	multi->frame = snap->frame;
 	return true;
 }
 
-bool mCoreDualGBARestoreSnapshot(struct mCoreDualGBA* dual, uint32_t frame) {
-	if (!dual || !dual->initialized || !dual->snapshots) {
+bool mCoreMultiGBARestoreSnapshot(struct mCoreMultiGBA* multi, uint32_t frame) {
+	if (!multi || !multi->initialized || !multi->snapshots) {
 		return false;
 	}
-	const struct mCoreDualGBASnapshot* snap = &dual->snapshots[frame % mCORE_NETPLAY_RING_SIZE];
+	const struct mCoreMultiGBASnapshot* snap = &multi->snapshots[frame % mCORE_NETPLAY_RING_SIZE];
 	if (!snap->valid || snap->frame != frame) {
 		return false;
 	}
-	return mCoreDualGBARestoreSnapshotFrom(dual, snap);
+	return mCoreMultiGBARestoreSnapshotFrom(multi, snap);
 }
 
-void mCoreDualGBAStepFrame(struct mCoreDualGBA* dual, uint16_t keys0, uint16_t keys1, bool suppressVisibleVideo, bool suppressVisibleAudio, struct mCoreSync* sync) {
-	if (!dual || !dual->initialized) {
+void mCoreMultiGBAStepFrame(struct mCoreMultiGBA* multi, const uint16_t keys[mCORE_NETPLAY_MAX_PLAYERS], bool suppressVisibleVideo, bool suppressVisibleAudio, struct mCoreSync* sync) {
+	if (!multi || !multi->initialized) {
 		return;
 	}
+	int n = multi->numPlayers;
+	struct GBA* gbas[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+	uint32_t targets[mCORE_NETPLAY_MAX_PLAYERS] = {0};
 
-	dual->cores[0]->setKeys(dual->cores[0], keys0);
-	dual->cores[1]->setKeys(dual->cores[1], keys1);
-
-	int remotePlayer = 1 - dual->localPlayer;
-	_setCoreSuppression(dual->cores[remotePlayer], true, true, true);
-	_setCoreSuppression(dual->cores[dual->localPlayer], suppressVisibleVideo, true, suppressVisibleAudio);
-
-	struct GBA* gba0 = dual->cores[0]->board;
-	struct GBA* gba1 = dual->cores[1]->board;
-	uint32_t target0 = gba0->video.frameCounter + 1;
-	uint32_t target1 = gba1->video.frameCounter + 1;
-
-	// Hard guard: a GBA frame is 280,896 cycles; 4,096-cycle lockstep slices finish well under 512 iterations.
-	for (int iter = 0; iter < 4096; ++iter) {
-		bool need0 = ((int32_t) (target0 - gba0->video.frameCounter) > 0);
-		bool need1 = ((int32_t) (target1 - gba1->video.frameCounter) > 0);
-		if (!need0 && !need1) {
-			break;
-		}
-
-		bool s0 = dual->users[0].sleeping;
-		bool s1 = dual->users[1].sleeping;
-		int chosen = -1;
-
-		if (need0 && !s0 && need1 && !s1) {
-			int32_t t0 = GBASIOLockstepDriverCurrentTime(&dual->drivers[0]);
-			int32_t t1 = GBASIOLockstepDriverCurrentTime(&dual->drivers[1]);
-			chosen = ((int32_t) ((uint32_t) t0 - (uint32_t) t1) <= 0) ? 0 : 1;
-		} else if (need0 && !s0) {
-			chosen = 0;
-		} else if (need1 && !s1) {
-			chosen = 1;
-		} else if (!s0) {
-			chosen = 0;
-		} else if (!s1) {
-			chosen = 1;
+	for (int i = 0; i < n; ++i) {
+		multi->cores[i]->setKeys(multi->cores[i], keys[i]);
+		if (i == multi->localPlayer) {
+			_setCoreSuppression(multi->cores[i], suppressVisibleVideo, true, suppressVisibleAudio);
 		} else {
-			mLOG(STATUS, WARN, "DualGBA lockstep deadlock detected (both cores sleeping)");
+			_setCoreSuppression(multi->cores[i], true, true, true);
+		}
+		gbas[i] = multi->cores[i]->board;
+		targets[i] = gbas[i]->video.frameCounter + 1;
+	}
+
+	int maxIter = 4096 * n;
+	for (int iter = 0; iter < maxIter; ++iter) {
+		bool anyNeed = false;
+		bool need[mCORE_NETPLAY_MAX_PLAYERS] = {false};
+		for (int i = 0; i < n; ++i) {
+			need[i] = ((int32_t) (targets[i] - gbas[i]->video.frameCounter) > 0);
+			if (need[i]) {
+				anyNeed = true;
+			}
+		}
+		if (!anyNeed) {
 			break;
 		}
 
-		ARMRunLoop(dual->cores[chosen]->cpu);
+		int chosen = -1;
+		int32_t bestT = 0;
+		for (int i = 0; i < n; ++i) {
+			if (need[i] && !multi->users[i].sleeping) {
+				int32_t t = GBASIOLockstepDriverCurrentTime(&multi->drivers[i]);
+				if (chosen < 0 || (int32_t) ((uint32_t) t - (uint32_t) bestT) < 0) {
+					chosen = i;
+					bestT = t;
+				}
+			}
+		}
+		if (chosen < 0) {
+			for (int i = 0; i < n; ++i) {
+				if (!multi->users[i].sleeping) {
+					int32_t t = GBASIOLockstepDriverCurrentTime(&multi->drivers[i]);
+					if (chosen < 0 || (int32_t) ((uint32_t) t - (uint32_t) bestT) < 0) {
+						chosen = i;
+						bestT = t;
+					}
+				}
+			}
+		}
+		if (chosen < 0) {
+			mLOG(STATUS, WARN, "MultiGBA lockstep deadlock detected (all cores sleeping)");
+			break;
+		}
+
+		ARMRunLoop(multi->cores[chosen]->cpu);
 	}
 
 	if (!suppressVisibleVideo) {
-		_flushVideoLogger(dual->cores[dual->localPlayer]);
+		_flushVideoLogger(multi->cores[multi->localPlayer]);
 		if (sync) {
 			mCoreSyncPostFrame(sync);
 		}
 	}
 
-	++dual->frame;
+	++multi->frame;
 }
 
-uint32_t mCoreDualGBASnapshotChecksum(const struct mCoreDualGBASnapshot* snap) {
-	if (!snap || !snap->valid) {
+uint32_t mCoreMultiGBASnapshotChecksum(const struct mCoreMultiGBASnapshot* snap) {
+	if (!snap || !snap->valid || snap->numPlayers < 2 || snap->numPlayers > mCORE_NETPLAY_MAX_PLAYERS) {
 		return 0;
 	}
 	uint32_t crc = 0;
-	for (int i = 0; i < 2; ++i) {
+	for (int i = 0; i < snap->numPlayers; ++i) {
 		crc = crc32(crc, snap->coreState[i], mCORE_NETPLAY_GBA_STATE_SIZE);
 		crc = crc32(crc, snap->lockstepState[i], GBA_SIO_LOCKSTEP_STATE_SIZE);
 		if (snap->savedataSize[i] > 0) {
@@ -524,19 +593,19 @@ uint32_t mCoreDualGBASnapshotChecksum(const struct mCoreDualGBASnapshot* snap) {
 	return crc;
 }
 
-uint32_t mCoreDualGBAChecksum(struct mCoreDualGBA* dual) {
-	if (!dual || !dual->initialized || !dual->checksumCoreBuf) {
+uint32_t mCoreMultiGBAChecksum(struct mCoreMultiGBA* multi) {
+	if (!multi || !multi->initialized || !multi->checksumCoreBuf) {
 		return 0;
 	}
 	uint32_t crc = 0;
-	for (int i = 0; i < 2; ++i) {
-		struct GBA* gba = dual->cores[i]->board;
-		memset(dual->checksumCoreBuf, 0, mCORE_NETPLAY_GBA_STATE_SIZE);
-		memset(dual->checksumLockBuf, 0, GBA_SIO_LOCKSTEP_STATE_SIZE);
-		dual->cores[i]->saveState(dual->cores[i], dual->checksumCoreBuf);
-		GBASIOLockstepDriverSaveStateInPlace(&dual->drivers[i].d, dual->checksumLockBuf, GBA_SIO_LOCKSTEP_STATE_SIZE);
-		crc = crc32(crc, dual->checksumCoreBuf, mCORE_NETPLAY_GBA_STATE_SIZE);
-		crc = crc32(crc, dual->checksumLockBuf, GBA_SIO_LOCKSTEP_STATE_SIZE);
+	for (int i = 0; i < multi->numPlayers; ++i) {
+		struct GBA* gba = multi->cores[i]->board;
+		memset(multi->checksumCoreBuf, 0, mCORE_NETPLAY_GBA_STATE_SIZE);
+		memset(multi->checksumLockBuf, 0, GBA_SIO_LOCKSTEP_STATE_SIZE);
+		multi->cores[i]->saveState(multi->cores[i], multi->checksumCoreBuf);
+		GBASIOLockstepDriverSaveStateInPlace(&multi->drivers[i].d, multi->checksumLockBuf, GBA_SIO_LOCKSTEP_STATE_SIZE);
+		crc = crc32(crc, multi->checksumCoreBuf, mCORE_NETPLAY_GBA_STATE_SIZE);
+		crc = crc32(crc, multi->checksumLockBuf, GBA_SIO_LOCKSTEP_STATE_SIZE);
 		if (gba->memory.savedata.data &&
 		    gba->memory.savedata.type != GBA_SAVEDATA_AUTODETECT &&
 		    gba->memory.savedata.type != GBA_SAVEDATA_FORCE_NONE) {
@@ -551,17 +620,62 @@ uint32_t mCoreDualGBAChecksum(struct mCoreDualGBA* dual) {
 	return crc;
 }
 
-// --- Direct-UDP Rollback Netplay ---
+// --- 2-Player Convenience Wrappers ---
 
-static void _writeHeader(uint8_t* buf, uint8_t type, uint16_t flags, uint32_t sessionId) {
+bool mCoreDualGBAInitEx(struct mCoreMultiGBA* dual, struct mCore* core0, struct mCore* core1, int localPlayer, int64_t rtcEpoch, bool allocSnapshotRing) {
+	struct mCore* cores[2] = { core0, core1 };
+	return mCoreMultiGBAInitEx(dual, cores, 2, localPlayer, rtcEpoch, allocSnapshotRing);
+}
+
+bool mCoreDualGBAInit(struct mCoreMultiGBA* dual, struct mCore* core0, struct mCore* core1, int localPlayer, int64_t rtcEpoch) {
+	return mCoreDualGBAInitEx(dual, core0, core1, localPlayer, rtcEpoch, true);
+}
+
+void mCoreDualGBADeinit(struct mCoreMultiGBA* dual) {
+	mCoreMultiGBADeinit(dual);
+}
+
+void mCoreDualGBASaveSnapshotTo(struct mCoreMultiGBA* dual, uint32_t frame, struct mCoreMultiGBASnapshot* snap) {
+	mCoreMultiGBASaveSnapshotTo(dual, frame, snap);
+}
+
+bool mCoreDualGBARestoreSnapshotFrom(struct mCoreMultiGBA* dual, const struct mCoreMultiGBASnapshot* snap) {
+	return mCoreMultiGBARestoreSnapshotFrom(dual, snap);
+}
+
+void mCoreDualGBASaveSnapshot(struct mCoreMultiGBA* dual, uint32_t frame) {
+	mCoreMultiGBASaveSnapshot(dual, frame);
+}
+
+bool mCoreDualGBARestoreSnapshot(struct mCoreMultiGBA* dual, uint32_t frame) {
+	return mCoreMultiGBARestoreSnapshot(dual, frame);
+}
+
+void mCoreDualGBAStepFrame(struct mCoreMultiGBA* dual, uint16_t keys0, uint16_t keys1, bool suppressVisibleVideo, bool suppressVisibleAudio, struct mCoreSync* sync) {
+	uint16_t keys[mCORE_NETPLAY_MAX_PLAYERS] = { keys0, keys1, 0, 0 };
+	mCoreMultiGBAStepFrame(dual, keys, suppressVisibleVideo, suppressVisibleAudio, sync);
+}
+
+uint32_t mCoreDualGBAChecksum(struct mCoreMultiGBA* dual) {
+	return mCoreMultiGBAChecksum(dual);
+}
+
+uint32_t mCoreDualGBASnapshotChecksum(const struct mCoreMultiGBASnapshot* snapshot) {
+	return mCoreMultiGBASnapshotChecksum(snapshot);
+}
+
+// --- Direct-UDP Host-Star Multi-Peer Rollback Netplay (v2) ---
+
+static void _writeHeader(uint8_t* buf, uint8_t type, uint8_t senderSlot, uint8_t flags, uint32_t sessionId) {
 	STORE_32LE(mCORE_NETPLAY_MAGIC, 0, buf);
 	buf[4] = (uint8_t) mCORE_NETPLAY_VERSION;
 	buf[5] = type;
-	STORE_16LE(flags, 6, buf);
+	buf[6] = senderSlot;
+	buf[7] = flags;
 	STORE_32LE(sessionId, 8, buf);
 }
 
-static bool _readHeader(const uint8_t* buf, size_t len, uint8_t* outType, uint16_t* outFlags, uint32_t* outSessionId) {
+static bool _readHeader(const uint8_t* buf, size_t len, uint8_t* outType, uint8_t* outSenderSlot, uint8_t* outFlags, uint32_t* outSessionId) {
 	if (len < NP_HEADER_SIZE) {
 		return false;
 	}
@@ -573,8 +687,11 @@ static bool _readHeader(const uint8_t* buf, size_t len, uint8_t* outType, uint16
 	if (outType) {
 		*outType = buf[5];
 	}
+	if (outSenderSlot) {
+		*outSenderSlot = buf[6];
+	}
 	if (outFlags) {
-		LOAD_16LE(*outFlags, 6, buf);
+		*outFlags = buf[7];
 	}
 	if (outSessionId) {
 		LOAD_32LE(*outSessionId, 8, buf);
@@ -588,14 +705,16 @@ static const char* _rejectReasonStr(uint32_t reason) {
 		return "Netplay protocol version mismatch";
 	case NP_REJECT_PLATFORM:
 		return "Platform mismatch between peers";
-	case NP_REJECT_SLOT0_ROM:
-		return "Player 1 ROM mismatch between peers";
-	case NP_REJECT_SLOT1_ROM:
-		return "Player 2 ROM mismatch between peers";
+	case NP_REJECT_SLOT_ROM:
+		return "ROM mismatch between peers";
 	case NP_REJECT_BIOS:
 		return "GBA BIOS checksum mismatch between peers";
 	case NP_REJECT_SKIP_BIOS:
 		return "BIOS boot setting (skipBios) mismatch between peers";
+	case NP_REJECT_SESSION_FULL:
+		return "Netplay session is already full";
+	case NP_REJECT_SLOT_TAKEN:
+		return "Requested player slot is already taken";
 	default:
 		return "Handshake rejected by remote peer";
 	}
@@ -687,185 +806,74 @@ static bool _bitmapAllSet(const uint8_t* bmp, uint16_t total) {
 	return true;
 }
 
-static void _sendSaveAck(struct mCoreNetplayContext* ctx, uint8_t ownerSlot, const uint8_t* recvBmp) {
-	uint8_t pkt[NP_SAVE_ACK_SIZE];
-	memset(pkt, 0, sizeof(pkt));
-	_writeHeader(pkt, NP_PKT_SAVE_ACK, 0, ctx->sessionId);
-	pkt[NP_HEADER_SIZE + 0] = ownerSlot;
-	memcpy(&pkt[NP_HEADER_SIZE + 4], recvBmp, 16);
-	SocketSendTo(ctx->sock, pkt, sizeof(pkt), &ctx->peerAddr, ctx->peerPort);
-	++ctx->packetsSent;
-}
-
-static bool _sendSavePhase(struct mCoreNetplayContext* ctx, uint8_t ownerSlot, const struct mNetplaySavePayload* localPayload,
-                           const uint8_t* earlierPeerBmp, uint8_t earlierPeerSlot, const uint8_t* helloAckPkt,
-                           const volatile bool* abortFlag, uint64_t deadlineMs) {
-	uint16_t totalChunks = localPayload->totalSize > 0
-	    ? (uint16_t) ((localPayload->totalSize + mCORE_NETPLAY_SAVE_CHUNK - 1) / mCORE_NETPLAY_SAVE_CHUNK)
+static uint16_t _payloadTotalChunks(const struct mNetplaySavePayload* payload) {
+	uint16_t totalChunks = payload->totalSize > 0
+	    ? (uint16_t) ((payload->totalSize + mCORE_NETPLAY_SAVE_CHUNK - 1) / mCORE_NETPLAY_SAVE_CHUNK)
 	    : 1;
 	if (totalChunks > 128) {
 		totalChunks = 128;
 	}
-
-	uint8_t ackBmp[16] = {0};
-	uint64_t lastBurstMs = 0;
-
-	while (true) {
-		if (abortFlag && *abortFlag) {
-			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Netplay handshake aborted");
-			return false;
-		}
-		if (_nowMs() >= deadlineMs) {
-			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out exchanging savedata");
-			return false;
-		}
-
-		uint64_t now = _nowMs();
-		if (now - lastBurstMs >= 20) {
-			lastBurstMs = now;
-			int sentThisBurst = 0;
-			for (uint16_t c = 0; c < totalChunks && sentThisBurst < 8; ++c) {
-				if (_bitmapGet(ackBmp, c)) {
-					continue;
-				}
-				uint32_t offset = (uint32_t) c * mCORE_NETPLAY_SAVE_CHUNK;
-				uint16_t chunkLen = 0;
-				if (offset < localPayload->totalSize) {
-					uint32_t rem = localPayload->totalSize - offset;
-					chunkLen = rem > mCORE_NETPLAY_SAVE_CHUNK ? mCORE_NETPLAY_SAVE_CHUNK : (uint16_t) rem;
-				}
-
-				uint8_t pkt[NP_SAVE_CHUNK_MAX_PKT];
-				memset(pkt, 0, NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE);
-				_writeHeader(pkt, NP_PKT_SAVE_CHUNK, 0, ctx->sessionId);
-				uint8_t* sh = &pkt[NP_HEADER_SIZE];
-				sh[0] = ownerSlot;
-				sh[1] = localPayload->hasRtc;
-				sh[2] = localPayload->rtcControl;
-				STORE_16LE(c, 4, sh);
-				STORE_16LE(totalChunks, 6, sh);
-				STORE_32LE(localPayload->totalSize, 8, sh);
-				STORE_32LE((uint32_t) localPayload->saveType, 12, sh);
-				STORE_16LE(chunkLen, 16, sh);
-				memcpy(&sh[18], localPayload->rtcTime, 7);
-				STORE_64LE((uint64_t) localPayload->rtcLastLatch, 25, sh);
-				STORE_64LE((uint64_t) localPayload->rtcOffset, 33, sh);
-				if (chunkLen > 0) {
-					memcpy(sh + NP_SAVE_HEADER_SIZE, &localPayload->data[offset], chunkLen);
-				}
-				SocketSendTo(ctx->sock, pkt, NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE + chunkLen, &ctx->peerAddr, ctx->peerPort);
-				++ctx->packetsSent;
-				++sentThisBurst;
-			}
-		}
-
-		Socket reads[2] = { ctx->sock, INVALID_SOCKET };
-		SocketPoll(1, reads, NULL, NULL, 10);
-
-		uint8_t rx[NP_SAVE_CHUNK_MAX_PKT];
-		struct Address srcAddr;
-		int srcPort = 0;
-		ssize_t rxLen;
-		while ((rxLen = SocketRecvFrom(ctx->sock, rx, sizeof(rx), &srcAddr, &srcPort)) > 0) {
-			++ctx->packetsRecv;
-			uint8_t type = 0;
-			uint32_t sid = 0;
-			if (!_readHeader(rx, (size_t) rxLen, &type, NULL, &sid) || sid != ctx->sessionId) {
-				continue;
-			}
-			if (type == NP_PKT_SAVE_ACK && (size_t) rxLen >= NP_SAVE_ACK_SIZE && rx[NP_HEADER_SIZE] == ownerSlot) {
-				for (int i = 0; i < 16; ++i) {
-					ackBmp[i] |= rx[NP_HEADER_SIZE + 4 + i];
-				}
-				if (_bitmapAllSet(ackBmp, totalChunks)) {
-					return true;
-				}
-			} else if (type == NP_PKT_SAVE_CHUNK && (size_t) rxLen >= NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE &&
-			           earlierPeerBmp && rx[NP_HEADER_SIZE] == earlierPeerSlot) {
-				_sendSaveAck(ctx, earlierPeerSlot, earlierPeerBmp);
-			} else if (type == NP_PKT_HELLO && helloAckPkt) {
-				SocketSendTo(ctx->sock, helloAckPkt, NP_HELLO_SIZE, &ctx->peerAddr, ctx->peerPort);
-				++ctx->packetsSent;
-			}
-		}
-	}
+	return totalChunks;
 }
 
-static bool _recvSavePhase(struct mCoreNetplayContext* ctx, uint8_t expectedOwnerSlot, struct mNetplaySavePayload* remotePayload,
-                           uint8_t* outBmp, const volatile bool* abortFlag, uint64_t deadlineMs) {
-	memset(remotePayload, 0, sizeof(*remotePayload));
-	memset(outBmp, 0, 16);
-	uint16_t totalChunks = 0;
-	bool haveMeta = false;
+static void _sendSaveChunkTo(struct mCoreNetplayContext* ctx, const struct Address* addr, int port, uint8_t ownerSlot,
+                             const struct mNetplaySavePayload* payload, uint16_t chunkIdx, uint16_t totalChunks) {
+	uint32_t offset = (uint32_t) chunkIdx * mCORE_NETPLAY_SAVE_CHUNK;
+	uint16_t chunkLen = 0;
+	if (offset < payload->totalSize) {
+		uint32_t rem = payload->totalSize - offset;
+		chunkLen = rem > mCORE_NETPLAY_SAVE_CHUNK ? mCORE_NETPLAY_SAVE_CHUNK : (uint16_t) rem;
+	}
 
-	while (true) {
-		if (abortFlag && *abortFlag) {
-			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Netplay handshake aborted");
-			return false;
-		}
-		if (_nowMs() >= deadlineMs) {
-			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out receiving peer savedata");
-			return false;
-		}
+	uint8_t pkt[NP_SAVE_CHUNK_MAX_PKT];
+	memset(pkt, 0, NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE);
+	_writeHeader(pkt, NP_PKT_SAVE_CHUNK, (uint8_t) ctx->localPlayer, 0, ctx->sessionId);
+	uint8_t* sh = &pkt[NP_HEADER_SIZE];
+	sh[0] = ownerSlot;
+	sh[1] = payload->hasRtc;
+	sh[2] = payload->rtcControl;
+	STORE_16LE(chunkIdx, 4, sh);
+	STORE_16LE(totalChunks, 6, sh);
+	STORE_32LE(payload->totalSize, 8, sh);
+	STORE_32LE((uint32_t) payload->saveType, 12, sh);
+	STORE_16LE(chunkLen, 16, sh);
+	memcpy(&sh[18], payload->rtcTime, 7);
+	STORE_64LE((uint64_t) payload->rtcLastLatch, 25, sh);
+	STORE_64LE((uint64_t) payload->rtcOffset, 33, sh);
+	if (chunkLen > 0) {
+		memcpy(sh + NP_SAVE_HEADER_SIZE, &payload->data[offset], chunkLen);
+	}
+	SocketSendTo(ctx->sock, pkt, NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE + chunkLen, addr, port);
+	++ctx->packetsSent;
+}
 
-		Socket reads[2] = { ctx->sock, INVALID_SOCKET };
-		SocketPoll(1, reads, NULL, NULL, 10);
+static void _sendSaveAckTo(struct mCoreNetplayContext* ctx, const struct Address* addr, int port, uint8_t ownerSlot, const uint8_t* recvBmp) {
+	uint8_t pkt[NP_SAVE_ACK_SIZE];
+	memset(pkt, 0, sizeof(pkt));
+	_writeHeader(pkt, NP_PKT_SAVE_ACK, (uint8_t) ctx->localPlayer, 0, ctx->sessionId);
+	pkt[NP_HEADER_SIZE + 0] = ownerSlot;
+	memcpy(&pkt[NP_HEADER_SIZE + 4], recvBmp, 16);
+	SocketSendTo(ctx->sock, pkt, sizeof(pkt), addr, port);
+	++ctx->packetsSent;
+}
 
-		uint8_t rx[NP_SAVE_CHUNK_MAX_PKT];
-		struct Address srcAddr;
-		int srcPort = 0;
-		ssize_t rxLen;
-		while ((rxLen = SocketRecvFrom(ctx->sock, rx, sizeof(rx), &srcAddr, &srcPort)) > 0) {
-			++ctx->packetsRecv;
-			uint8_t type = 0;
-			uint32_t sid = 0;
-			if (!_readHeader(rx, (size_t) rxLen, &type, NULL, &sid) || sid != ctx->sessionId) {
-				continue;
-			}
-			if (type == NP_PKT_SAVE_CHUNK && (size_t) rxLen >= NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE) {
-				const uint8_t* sh = &rx[NP_HEADER_SIZE];
-				uint8_t owner = sh[0];
-				if (owner != expectedOwnerSlot) {
-					continue;
-				}
-				uint16_t chunkIdx, tc, chunkLen;
-				uint32_t totalSize, st;
-				LOAD_16LE(chunkIdx, 4, sh);
-				LOAD_16LE(tc, 6, sh);
-				LOAD_32LE(totalSize, 8, sh);
-				LOAD_32LE(st, 12, sh);
-				LOAD_16LE(chunkLen, 16, sh);
+static void _sendByeTo(struct mCoreNetplayContext* ctx, const struct Address* addr, int port, uint8_t discSlot, uint8_t reason) {
+	uint8_t pkt[NP_BYE_SIZE];
+	memset(pkt, 0, sizeof(pkt));
+	_writeHeader(pkt, NP_PKT_BYE, (uint8_t) ctx->localPlayer, 0, ctx->sessionId);
+	pkt[NP_HEADER_SIZE + 0] = discSlot;
+	pkt[NP_HEADER_SIZE + 1] = reason;
+	SocketSendTo(ctx->sock, pkt, sizeof(pkt), addr, port);
+	++ctx->packetsSent;
+}
 
-				if (tc == 0 || tc > 128 || chunkIdx >= tc || totalSize > mCORE_NETPLAY_MAX_SAVE_SIZE) {
-					continue;
-				}
-				if ((size_t) rxLen < (size_t) (NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE + chunkLen)) {
-					continue;
-				}
-				if (!haveMeta) {
-					totalChunks = tc;
-					remotePayload->totalSize = totalSize;
-					remotePayload->saveType = (int32_t) st;
-					remotePayload->hasRtc = sh[1];
-					remotePayload->rtcControl = sh[2];
-					memcpy(remotePayload->rtcTime, &sh[18], 7);
-					uint64_t val64 = 0;
-					LOAD_64LE(val64, 25, sh);
-					remotePayload->rtcLastLatch = (int64_t) val64;
-					LOAD_64LE(val64, 33, sh);
-					remotePayload->rtcOffset = (int64_t) val64;
-					haveMeta = true;
-				}
-				uint32_t offset = (uint32_t) chunkIdx * mCORE_NETPLAY_SAVE_CHUNK;
-				if (chunkLen > 0 && offset + chunkLen <= mCORE_NETPLAY_MAX_SAVE_SIZE) {
-					memcpy(&remotePayload->data[offset], sh + NP_SAVE_HEADER_SIZE, chunkLen);
-				}
-				_bitmapSet(outBmp, chunkIdx);
-				_sendSaveAck(ctx, expectedOwnerSlot, outBmp);
-				if (haveMeta && _bitmapAllSet(outBmp, totalChunks)) {
-					return true;
-				}
-			}
+static void _broadcastBye(struct mCoreNetplayContext* ctx, int excludeSlot, uint8_t discSlot, uint8_t reason) {
+	if (ctx->config.role != mNETPLAY_ROLE_HOST) {
+		return;
+	}
+	for (int s = 1; s < ctx->numPlayers; ++s) {
+		if (s != excludeSlot && ctx->peers[s].connected) {
+			_sendByeTo(ctx, &ctx->peers[s].addr, ctx->peers[s].port, discSlot, reason);
 		}
 	}
 }
@@ -873,6 +881,8 @@ static bool _recvSavePhase(struct mCoreNetplayContext* ctx, uint8_t expectedOwne
 void mCoreNetplayConfigInit(struct mCoreNetplayConfig* config) {
 	memset(config, 0, sizeof(*config));
 	config->role = mNETPLAY_ROLE_HOST;
+	config->numPlayers = 2;
+	config->requestedSlot = -1;
 	config->hostPort = 23456;
 	config->joinPort = 23456;
 	config->inputDelay = 1;
@@ -887,6 +897,14 @@ bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplay
 		return false;
 	}
 	ctx->config = *config;
+	if (ctx->config.numPlayers < 2) {
+		ctx->config.numPlayers = 2;
+	} else if (ctx->config.numPlayers > mCORE_NETPLAY_MAX_PLAYERS) {
+		ctx->config.numPlayers = mCORE_NETPLAY_MAX_PLAYERS;
+	}
+	if (ctx->config.requestedSlot < 1 || ctx->config.requestedSlot >= mCORE_NETPLAY_MAX_PLAYERS) {
+		ctx->config.requestedSlot = -1;
+	}
 	if (ctx->config.inputDelay < 0) {
 		ctx->config.inputDelay = 0;
 	} else if (ctx->config.inputDelay > 6) {
@@ -919,14 +937,16 @@ bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplay
 	ctx->inputMutexInit = true;
 	ctx->liveLocalKeys = 0;
 	ctx->localSaveMasked = false;
-	ctx->confirmedRemoteFrame = UINT32_MAX;
-	ctx->remoteAckFrame = UINT32_MAX;
+	for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
+		ctx->confirmedRemoteFrame[s] = UINT32_MAX;
+		ctx->peers[s].ackFrame = UINT32_MAX;
+	}
 	ctx->nextChecksumFrame = mCORE_NETPLAY_CHECKSUM_INTERVAL;
 	ctx->lastSentSchedFrame = UINT32_MAX;
 	ctx->lastInputSendMs = 0;
 
 	if (ctx->config.role == mNETPLAY_ROLE_CLIENT) {
-		int err = SocketResolveHost(ctx->config.joinHost, &ctx->peerAddr);
+		int err = SocketResolveHost(ctx->config.joinHost, &ctx->peers[0].addr);
 		if (err != 0) {
 			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Failed to resolve host '%s' (%d)", ctx->config.joinHost, err);
 			SocketClose(ctx->sock);
@@ -934,12 +954,14 @@ bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplay
 			ctx->socketOwned = false;
 			return false;
 		}
-		ctx->peerPort = ctx->config.joinPort;
-		ctx->sessionId = (uint32_t) (_nowMs() ^ 0x5A3C9617u);
-		if (ctx->sessionId == 0) {
-			ctx->sessionId = 1;
+		ctx->peers[0].port = ctx->config.joinPort;
+		ctx->clientNonce = (uint32_t) (_nowMs() ^ ((uintptr_t) ctx >> 4) ^ 0x5A3C9617u);
+		if (ctx->clientNonce == 0) {
+			ctx->clientNonce = 1;
 		}
 	} else {
+		ctx->numPlayers = ctx->config.numPlayers;
+		ctx->localPlayer = 0;
 		ctx->sessionId = (uint32_t) (_nowMs() ^ 0xA51234EFu);
 		if (ctx->sessionId == 0) {
 			ctx->sessionId = 1;
@@ -947,7 +969,7 @@ bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplay
 	}
 
 	if (ctx->config.runAheadFrames > 0) {
-		ctx->runAheadBaseSnap = anonymousMemoryMap(sizeof(struct mCoreDualGBASnapshot));
+		ctx->runAheadBaseSnap = anonymousMemoryMap(sizeof(struct mCoreMultiGBASnapshot));
 		if (!ctx->runAheadBaseSnap) {
 			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Out of memory allocating netplay run-ahead snapshot");
 			SocketClose(ctx->sock);
@@ -964,19 +986,40 @@ bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplay
 	return true;
 }
 
-static void _buildHelloPacket(uint8_t* pkt, uint8_t type, uint32_t sessionId, uint32_t slot0Crc, uint32_t slot1Crc,
-                              uint32_t biosCrc, bool skipBios, uint8_t delay, uint8_t maxRb, int64_t rtcEpoch) {
+static void _buildHelloPacket(uint8_t* pkt, uint32_t localRomCrc, uint32_t biosCrc, uint32_t clientNonce,
+                              bool skipBios, int requestedSlot, const uint32_t* optionalSlotCrcs) {
 	memset(pkt, 0, NP_HELLO_SIZE);
-	_writeHeader(pkt, type, 0, sessionId);
+	_writeHeader(pkt, NP_PKT_HELLO, 0xFF, 0, 0);
 	uint8_t* body = &pkt[NP_HEADER_SIZE];
 	STORE_32LE(mPLATFORM_GBA, 0, body);
-	STORE_32LE(slot0Crc, 4, body);
-	STORE_32LE(slot1Crc, 8, body);
-	STORE_32LE(biosCrc, 12, body);
+	STORE_32LE(localRomCrc, 4, body);
+	STORE_32LE(biosCrc, 8, body);
+	STORE_32LE(clientNonce, 12, body);
 	body[16] = skipBios ? 1 : 0;
-	body[17] = delay;
-	body[18] = maxRb;
-	STORE_64LE((uint64_t) rtcEpoch, 20, body);
+	body[17] = (requestedSlot >= 1 && requestedSlot < mCORE_NETPLAY_MAX_PLAYERS) ? (uint8_t) requestedSlot : 0xFF;
+	body[18] = optionalSlotCrcs ? 1 : 0;
+	if (optionalSlotCrcs) {
+		for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
+			STORE_32LE(optionalSlotCrcs[i], 20 + i * 4, body);
+		}
+	}
+}
+
+static void _buildHelloAckPacket(uint8_t* pkt, uint32_t sessionId, uint8_t numPlayers, uint8_t assignedSlot,
+                                 uint8_t delay, uint8_t maxRb, uint32_t clientNonce, int64_t rtcEpoch,
+                                 const uint32_t slotRomCrcs[mCORE_NETPLAY_MAX_PLAYERS]) {
+	memset(pkt, 0, NP_HELLO_ACK_SIZE);
+	_writeHeader(pkt, NP_PKT_HELLO_ACK, 0, 0, sessionId);
+	uint8_t* body = &pkt[NP_HEADER_SIZE];
+	body[0] = numPlayers;
+	body[1] = assignedSlot;
+	body[2] = delay;
+	body[3] = maxRb;
+	STORE_32LE(clientNonce, 4, body);
+	STORE_64LE((uint64_t) rtcEpoch, 8, body);
+	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
+		STORE_32LE(slotRomCrcs[i], 16 + i * 4, body);
+	}
 }
 
 void mCoreNetplaySetLocalKeys(struct mCoreNetplayContext* ctx, uint16_t keys) {
@@ -1032,14 +1075,29 @@ uint16_t mCoreNetplayGetLocalKeys(struct mCoreNetplayContext* ctx) {
 	return keys;
 }
 
-static void _sendInputPacket(struct mCoreNetplayContext* ctx, uint32_t schedFrame) {
+static void _getLatestLocalChecksum(const struct mCoreNetplayContext* ctx, uint32_t* outFrame, uint32_t* outCrc) {
+	uint32_t csFrame = UINT32_MAX;
+	uint32_t csCrc = 0;
+	for (int i = 0; i < mCORE_NETPLAY_CHECKSUM_SLOTS; ++i) {
+		const struct mCoreNetplayChecksumSlot* cs = &ctx->localChecksums[i];
+		if (cs->valid && (csFrame == UINT32_MAX || cs->frame > csFrame)) {
+			csFrame = cs->frame;
+			csCrc = cs->crc32;
+		}
+	}
+	*outFrame = csFrame;
+	*outCrc = csCrc;
+}
+
+static void _sendClientInputPacket(struct mCoreNetplayContext* ctx, uint32_t schedFrame) {
 	uint8_t pkt[NP_INPUT_MAX_PKT];
 	memset(pkt, 0, sizeof(pkt));
-	_writeHeader(pkt, NP_PKT_INPUT, 0, ctx->sessionId);
+	_writeHeader(pkt, NP_PKT_INPUT, (uint8_t) ctx->localPlayer, 0, ctx->sessionId);
 
+	uint32_t ackFrame = ctx->peers[0].ackFrame;
 	uint32_t firstFrame = schedFrame >= (mCORE_NETPLAY_REDUNDANCY - 1) ? (schedFrame - (mCORE_NETPLAY_REDUNDANCY - 1)) : 0;
-	if (ctx->remoteAckFrame != UINT32_MAX && ctx->remoteAckFrame + 1 < firstFrame) {
-		firstFrame = ctx->remoteAckFrame + 1;
+	if (ackFrame != UINT32_MAX && ackFrame + 1 < firstFrame) {
+		firstFrame = ackFrame + 1;
 	}
 	if (schedFrame - firstFrame >= mCORE_NETPLAY_REDUNDANCY) {
 		firstFrame = schedFrame - (mCORE_NETPLAY_REDUNDANCY - 1);
@@ -1052,21 +1110,28 @@ static void _sendInputPacket(struct mCoreNetplayContext* ctx, uint32_t schedFram
 		packedKeys[count++] = keys;
 	}
 
-	// Find latest confirmed local checksum to piggyback
-	uint32_t csFrame = UINT32_MAX;
-	uint32_t csCrc = 0;
-	for (int i = 0; i < mCORE_NETPLAY_CHECKSUM_SLOTS; ++i) {
-		const struct mCoreNetplayChecksumSlot* cs = &ctx->localChecksums[i];
-		if (cs->valid && (csFrame == UINT32_MAX || cs->frame > csFrame)) {
-			csFrame = cs->frame;
-			csCrc = cs->crc32;
+	uint32_t minConf = UINT32_MAX;
+	for (int s = 0; s < ctx->numPlayers; ++s) {
+		if (s == ctx->localPlayer) {
+			continue;
+		}
+		if (ctx->confirmedRemoteFrame[s] == UINT32_MAX) {
+			minConf = UINT32_MAX;
+			break;
+		}
+		if (minConf == UINT32_MAX || ctx->confirmedRemoteFrame[s] < minConf) {
+			minConf = ctx->confirmedRemoteFrame[s];
 		}
 	}
 
+	uint32_t csFrame = UINT32_MAX;
+	uint32_t csCrc = 0;
+	_getLatestLocalChecksum(ctx, &csFrame, &csCrc);
+
 	uint8_t* body = &pkt[NP_HEADER_SIZE];
 	STORE_32LE(firstFrame, 0, body);
-	STORE_32LE(ctx->confirmedRemoteFrame, 4, body);
-	STORE_32LE(ctx->dual.frame, 8, body);
+	STORE_32LE(minConf, 4, body);
+	STORE_32LE(ctx->multi.frame, 8, body);
 	STORE_32LE(csFrame, 12, body);
 	STORE_32LE(csCrc, 16, body);
 	uint16_t rbCap = (ctx->rollbackCount > 0xFFFFu) ? 0xFFFFu : (uint16_t) ctx->rollbackCount;
@@ -1077,22 +1142,153 @@ static void _sendInputPacket(struct mCoreNetplayContext* ctx, uint32_t schedFram
 	}
 
 	size_t pktLen = NP_INPUT_BASE_SIZE + (size_t) count * 2;
-	SocketSendTo(ctx->sock, pkt, pktLen, &ctx->peerAddr, ctx->peerPort);
+	SocketSendTo(ctx->sock, pkt, pktLen, &ctx->peers[0].addr, ctx->peers[0].port);
 	++ctx->packetsSent;
 }
 
-static void _logDesyncDiag(struct mCoreNetplayContext* ctx, uint32_t frame, uint32_t localCrc, uint32_t remoteCrc) {
-	const struct mCoreDualGBASnapshot* snap = &ctx->dual.snapshots[frame % mCORE_NETPLAY_RING_SIZE];
-	if (snap->valid && snap->frame == frame) {
-		uint32_t c0 = crc32(0, snap->coreState[0], mCORE_NETPLAY_GBA_STATE_SIZE);
-		uint32_t c1 = crc32(0, snap->coreState[1], mCORE_NETPLAY_GBA_STATE_SIZE);
-		mLOG(STATUS, ERROR, "Netplay DESYNC detected at frame %u! local=%08X remote=%08X (slot0=%08X slot1=%08X rollbacks=%llu remoteRollbacks=%u stalls=%llu)",
-		     frame, localCrc, remoteCrc, c0, c1,
-		     (unsigned long long) ctx->rollbackCount, (unsigned) ctx->remoteRollbackCount, (unsigned long long) ctx->stallsCount);
+static void _sendHostRelayPacket(struct mCoreNetplayContext* ctx, int excludeSlot, uint32_t hostSchedFrame) {
+	uint8_t pkt[NP_RELAY_MAX_PKT];
+	memset(pkt, 0, NP_RELAY_BASE_SIZE);
+	_writeHeader(pkt, NP_PKT_RELAY_INPUT, 0, 0, ctx->sessionId);
+
+	uint32_t minClientAck = UINT32_MAX;
+	for (int s = 1; s < ctx->numPlayers; ++s) {
+		uint32_t ack = ctx->peers[s].ackFrame;
+		if (ack == UINT32_MAX) {
+			minClientAck = UINT32_MAX;
+			break;
+		}
+		if (minClientAck == UINT32_MAX || ack < minClientAck) {
+			minClientAck = ack;
+		}
+	}
+
+	uint32_t hostCsFrame = UINT32_MAX;
+	uint32_t hostCsCrc = 0;
+	_getLatestLocalChecksum(ctx, &hostCsFrame, &hostCsCrc);
+
+	uint16_t hostRbCap = (ctx->rollbackCount > 0xFFFFu) ? 0xFFFFu : (uint16_t) ctx->rollbackCount;
+	uint8_t* body = &pkt[NP_HEADER_SIZE];
+	body[0] = (uint8_t) ctx->numPlayers;
+	STORE_16LE(hostRbCap, 2, body);
+	STORE_32LE(ctx->multi.frame, 4, body);
+	STORE_32LE(hostCsFrame, 8, body);
+	STORE_32LE(hostCsCrc, 12, body);
+
+	size_t offset = NP_RELAY_BASE_SIZE;
+	for (int s = 0; s < ctx->numPlayers; ++s) {
+		uint32_t endFrame = (s == 0) ? hostSchedFrame : ctx->confirmedRemoteFrame[s];
+		uint32_t firstFrame = 0;
+		uint8_t count = 0;
+		uint16_t packedKeys[mCORE_NETPLAY_REDUNDANCY] = {0};
+
+		if (endFrame != UINT32_MAX) {
+			firstFrame = endFrame >= (mCORE_NETPLAY_REDUNDANCY - 1) ? (endFrame - (mCORE_NETPLAY_REDUNDANCY - 1)) : 0;
+			if (minClientAck != UINT32_MAX && minClientAck + 1 < firstFrame) {
+				firstFrame = minClientAck + 1;
+			}
+			if (endFrame - firstFrame >= mCORE_NETPLAY_REDUNDANCY) {
+				firstFrame = endFrame - (mCORE_NETPLAY_REDUNDANCY - 1);
+			}
+			for (uint32_t f = firstFrame; f <= endFrame && count < mCORE_NETPLAY_REDUNDANCY; ++f) {
+				uint16_t keys = 0;
+				if (s == 0) {
+					const struct mCoreNetplayInputSlot* lslot = &ctx->localInputs[f % mCORE_NETPLAY_INPUT_RING];
+					keys = (lslot->valid && lslot->frameTag == f) ? lslot->keys : 0;
+				} else {
+					const struct mCoreNetplayRemoteSlot* rslot = &ctx->remoteInputs[s][f % mCORE_NETPLAY_INPUT_RING];
+					keys = (rslot->confirmed && rslot->frameTag == f) ? rslot->actualKeys : 0;
+				}
+				packedKeys[count++] = keys;
+			}
+		}
+
+		uint32_t slotLatest = (s == 0) ? ctx->multi.frame : ctx->remoteLatestFrame[s];
+		uint32_t slotConf = (s == 0) ? hostSchedFrame : ctx->confirmedRemoteFrame[s];
+		uint16_t slotRb = (s == 0) ? hostRbCap : ctx->remoteRollbackCount[s];
+
+		uint8_t* sb = &pkt[offset];
+		memset(sb, 0, NP_RELAY_SLOT_BASE_SIZE);
+		STORE_32LE(firstFrame, 0, sb);
+		STORE_32LE(slotLatest, 4, sb);
+		STORE_32LE(slotConf, 8, sb);
+		STORE_16LE(slotRb, 12, sb);
+		sb[14] = count;
+		for (uint8_t i = 0; i < count; ++i) {
+			STORE_16LE(packedKeys[i], NP_RELAY_SLOT_BASE_SIZE + i * 2, sb);
+		}
+		offset += NP_RELAY_SLOT_BASE_SIZE + (size_t) count * 2;
+	}
+
+	for (int s = 1; s < ctx->numPlayers; ++s) {
+		if (s != excludeSlot && ctx->peers[s].connected) {
+			SocketSendTo(ctx->sock, pkt, offset, &ctx->peers[s].addr, ctx->peers[s].port);
+			++ctx->packetsSent;
+		}
+	}
+}
+
+static void _advanceVerifiedInputHash(struct mCoreNetplayContext* ctx, uint32_t upToFrame) {
+	for (uint32_t f = ctx->verifiedInputHashFrame; f < upToFrame; ++f) {
+		for (int s = 0; s < ctx->numPlayers; ++s) {
+			uint16_t k = 0;
+			if (s == ctx->localPlayer) {
+				const struct mCoreNetplayInputSlot* lslot = &ctx->localInputs[f % mCORE_NETPLAY_INPUT_RING];
+				k = (lslot->valid && lslot->frameTag == f) ? lslot->keys : 0;
+			} else {
+				const struct mCoreNetplayRemoteSlot* rslot = &ctx->remoteInputs[s][f % mCORE_NETPLAY_INPUT_RING];
+				k = (rslot->confirmed && rslot->frameTag == f) ? rslot->actualKeys : 0;
+			}
+			ctx->verifiedInputHash[s] = crc32(ctx->verifiedInputHash[s], &k, sizeof(k));
+		}
+		ctx->verifiedInputHashFrame = f + 1;
+		if (((f + 1) % mCORE_NETPLAY_CHECKSUM_INTERVAL) == 0) {
+			size_t idx = ((f + 1) / mCORE_NETPLAY_CHECKSUM_INTERVAL) % mCORE_NETPLAY_CHECKSUM_SLOTS;
+			memcpy(ctx->checksumInputHash[idx], ctx->verifiedInputHash, sizeof(ctx->checksumInputHash[idx]));
+		}
+	}
+}
+
+static void _logDesyncDiag(struct mCoreNetplayContext* ctx, int peerSlot, uint32_t frame, uint32_t localCrc, uint32_t remoteCrc) {
+	const struct mCoreMultiGBASnapshot* snap = &ctx->multi.snapshots[frame % mCORE_NETPLAY_RING_SIZE];
+	const uint32_t* inH = ctx->checksumInputHash[(frame / mCORE_NETPLAY_CHECKSUM_INTERVAL) % mCORE_NETPLAY_CHECKSUM_SLOTS];
+	if (snap->valid && snap->frame == frame && snap->numPlayers >= 2) {
+		uint32_t c[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+		for (int i = 0; i < snap->numPlayers; ++i) {
+			c[i] = crc32(0, snap->coreState[i], mCORE_NETPLAY_GBA_STATE_SIZE);
+		}
+		if (snap->numPlayers == 2) {
+			mLOG(STATUS, ERROR, "Netplay DESYNC detected at frame %u (peer=slot%d)! local=%08X remote=%08X (slot0=%08X slot1=%08X in=(%08X,%08X) rollbacks=%llu remoteRollbacks=%u stalls=%llu)",
+			     frame, peerSlot, localCrc, remoteCrc, c[0], c[1], inH[0], inH[1],
+			     (unsigned long long) ctx->rollbackCount, (unsigned) ctx->remoteRollbackCount[peerSlot],
+			     (unsigned long long) ctx->stallsCount);
+		} else {
+			mLOG(STATUS, ERROR, "Netplay DESYNC detected at frame %u (peer=slot%d)! local=%08X remote=%08X (slot0=%08X slot1=%08X slot2=%08X slot3=%08X in=(%08X,%08X,%08X) rollbacks=%llu remoteRollbacks=%u stalls=%llu)",
+			     frame, peerSlot, localCrc, remoteCrc, c[0], c[1], c[2], c[3], inH[0], inH[1], inH[2],
+			     (unsigned long long) ctx->rollbackCount, (unsigned) ctx->remoteRollbackCount[peerSlot],
+			     (unsigned long long) ctx->stallsCount);
+		}
+		if (!ctx->desyncDumped) {
+			ctx->desyncDumped = true;
+			for (int i = 0; i < snap->numPlayers; ++i) {
+				uint32_t cyc = 0;
+				LOAD_32LE(cyc, 0x0C, snap->coreState[i]);
+				uint32_t hdr = crc32(0, snap->coreState[i] + 0x00000, 0x00400);
+				uint32_t io = crc32(0, snap->coreState[i] + 0x00400, 0x00400);
+				uint32_t vid = crc32(0, snap->coreState[i] + 0x00800, 0x18800);
+				uint32_t iw = crc32(0, snap->coreState[i] + 0x19000, 0x08000);
+				uint32_t ew = crc32(0, snap->coreState[i] + 0x21000, 0x40000);
+				uint32_t lock = crc32(0, snap->lockstepState[i], GBA_SIO_LOCKSTEP_STATE_SIZE);
+				uint32_t sav = snap->savedataSize[i] > 0 ? crc32(0, snap->savedata[i], snap->savedataSize[i]) : 0;
+				mLOG(STATUS, ERROR, "  DESYNC detail f=%u slot%d: cyc=%08X hdr=%08X io=%08X vid=%08X iw=%08X ew=%08X lock=%08X sav=%08X(%u)",
+				     frame, i, cyc, hdr, io, vid, iw, ew, lock, sav, snap->savedataSize[i]);
+			}
+		}
 	} else {
-		mLOG(STATUS, ERROR, "Netplay DESYNC detected at frame %u! local=%08X remote=%08X (rollbacks=%llu remoteRollbacks=%u stalls=%llu)",
-		     frame, localCrc, remoteCrc,
-		     (unsigned long long) ctx->rollbackCount, (unsigned) ctx->remoteRollbackCount, (unsigned long long) ctx->stallsCount);
+		mLOG(STATUS, ERROR, "Netplay DESYNC detected at frame %u (peer=slot%d)! local=%08X remote=%08X (rollbacks=%llu remoteRollbacks=%u stalls=%llu)",
+		     frame, peerSlot, localCrc, remoteCrc,
+		     (unsigned long long) ctx->rollbackCount, (unsigned) ctx->remoteRollbackCount[peerSlot],
+		     (unsigned long long) ctx->stallsCount);
 	}
 }
 
@@ -1102,19 +1298,29 @@ static void _recordLocalChecksum(struct mCoreNetplayContext* ctx, uint32_t frame
 	slot->crc32 = crc;
 	slot->valid = true;
 
-	// Compare against remote checksum if already received
-	const struct mCoreNetplayChecksumSlot* rslot = &ctx->remoteChecksums[(frame / mCORE_NETPLAY_CHECKSUM_INTERVAL) % mCORE_NETPLAY_CHECKSUM_SLOTS];
-	if (rslot->valid && rslot->frame == frame && rslot->crc32 != crc) {
-		++ctx->desyncCount;
-		_logDesyncDiag(ctx, frame, crc, rslot->crc32);
+	for (int s = 0; s < ctx->numPlayers; ++s) {
+		if (s == ctx->localPlayer) {
+			continue;
+		}
+		if (ctx->config.role == mNETPLAY_ROLE_CLIENT && s != 0) {
+			continue;
+		}
+		const struct mCoreNetplayChecksumSlot* rslot = &ctx->remoteChecksums[s][(frame / mCORE_NETPLAY_CHECKSUM_INTERVAL) % mCORE_NETPLAY_CHECKSUM_SLOTS];
+		if (rslot->valid && rslot->frame == frame && rslot->crc32 != crc) {
+			++ctx->desyncCount;
+			_logDesyncDiag(ctx, s, frame, crc, rslot->crc32);
+		}
 	}
 }
 
-static void _recordRemoteChecksum(struct mCoreNetplayContext* ctx, uint32_t frame, uint32_t crc) {
+static void _recordRemoteChecksum(struct mCoreNetplayContext* ctx, int peerSlot, uint32_t frame, uint32_t crc) {
+	if (peerSlot < 0 || peerSlot >= ctx->numPlayers || peerSlot == ctx->localPlayer) {
+		return;
+	}
 	if (frame == UINT32_MAX || (frame % mCORE_NETPLAY_CHECKSUM_INTERVAL) != 0) {
 		return;
 	}
-	struct mCoreNetplayChecksumSlot* rslot = &ctx->remoteChecksums[(frame / mCORE_NETPLAY_CHECKSUM_INTERVAL) % mCORE_NETPLAY_CHECKSUM_SLOTS];
+	struct mCoreNetplayChecksumSlot* rslot = &ctx->remoteChecksums[peerSlot][(frame / mCORE_NETPLAY_CHECKSUM_INTERVAL) % mCORE_NETPLAY_CHECKSUM_SLOTS];
 	if (rslot->valid && rslot->frame == frame) {
 		return;
 	}
@@ -1125,128 +1331,254 @@ static void _recordRemoteChecksum(struct mCoreNetplayContext* ctx, uint32_t fram
 	const struct mCoreNetplayChecksumSlot* lslot = &ctx->localChecksums[(frame / mCORE_NETPLAY_CHECKSUM_INTERVAL) % mCORE_NETPLAY_CHECKSUM_SLOTS];
 	if (lslot->valid && lslot->frame == frame && lslot->crc32 != crc) {
 		++ctx->desyncCount;
-		_logDesyncDiag(ctx, frame, lslot->crc32, crc);
+		_logDesyncDiag(ctx, peerSlot, frame, lslot->crc32, crc);
 	}
+}
+
+static bool _ingestSlotInputs(struct mCoreNetplayContext* ctx, int slot, uint32_t startFrame, uint8_t count, const uint8_t* keysPtr) {
+	bool advanced = false;
+	for (uint8_t i = 0; i < count; ++i) {
+		uint32_t kf = startFrame + i;
+		if (ctx->confirmedRemoteFrame[slot] != UINT32_MAX && kf <= ctx->confirmedRemoteFrame[slot]) {
+			continue;
+		}
+		if (kf > ctx->multi.frame + (uint32_t) ctx->config.maxRollback + 32) {
+			continue;
+		}
+		uint16_t keys = 0;
+		LOAD_16LE(keys, i * 2, keysPtr);
+		struct mCoreNetplayRemoteSlot* rslot = &ctx->remoteInputs[slot][kf % mCORE_NETPLAY_INPUT_RING];
+		if (!rslot->confirmed || rslot->frameTag != kf) {
+			if (rslot->frameTag != kf) {
+				rslot->usedValid = false;
+				rslot->usedKeys = 0;
+			}
+			rslot->frameTag = kf;
+			rslot->actualKeys = keys;
+			rslot->confirmed = true;
+		}
+	}
+
+	while (true) {
+		uint32_t nextFrame = (ctx->confirmedRemoteFrame[slot] == UINT32_MAX) ? 0 : (ctx->confirmedRemoteFrame[slot] + 1);
+		const struct mCoreNetplayRemoteSlot* nextSlot = &ctx->remoteInputs[slot][nextFrame % mCORE_NETPLAY_INPUT_RING];
+		if (!nextSlot->confirmed || nextSlot->frameTag != nextFrame) {
+			break;
+		}
+		ctx->confirmedRemoteFrame[slot] = nextFrame;
+		ctx->lastConfirmedRemoteKeys[slot] = nextSlot->actualKeys;
+		advanced = true;
+	}
+	return advanced;
 }
 
 static void _drainPackets(struct mCoreNetplayContext* ctx) {
-	uint8_t rx[NP_INPUT_MAX_PKT + 16];
+	uint8_t rx[NP_RELAY_MAX_PKT + 16];
 	struct Address srcAddr;
 	int srcPort = 0;
 	ssize_t rxLen;
+	uint64_t nowMs = _nowMs();
+
 	while ((rxLen = SocketRecvFrom(ctx->sock, rx, sizeof(rx), &srcAddr, &srcPort)) > 0) {
 		++ctx->packetsRecv;
-		ctx->lastPacketRecvMs = _nowMs();
 		uint8_t type = 0;
+		uint8_t senderSlot = 0;
 		uint32_t sid = 0;
-		if (!_readHeader(rx, (size_t) rxLen, &type, NULL, &sid) || sid != ctx->sessionId) {
+		if (!_readHeader(rx, (size_t) rxLen, &type, &senderSlot, NULL, &sid) || sid != ctx->sessionId) {
 			continue;
 		}
 		if (type == NP_PKT_BYE) {
+			uint8_t discSlot = senderSlot;
+			uint8_t reason = 0;
+			if ((size_t) rxLen >= NP_BYE_SIZE) {
+				discSlot = rx[NP_HEADER_SIZE + 0];
+				reason = rx[NP_HEADER_SIZE + 1];
+			}
 			ctx->disconnected = true;
-			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Remote peer disconnected");
+			if (discSlot < ctx->numPlayers) {
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Player %u (slot %u) %s",
+				         (unsigned) (discSlot + 1), (unsigned) discSlot,
+				         reason == 1 ? "timed out" : "disconnected");
+			} else {
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Remote peer disconnected");
+			}
+			if (ctx->config.role == mNETPLAY_ROLE_HOST) {
+				_broadcastBye(ctx, senderSlot, discSlot, reason);
+			}
 			break;
 		}
 		if (type == NP_PKT_START && ctx->config.role == mNETPLAY_ROLE_CLIENT) {
+			ctx->lastPacketRecvMs = nowMs;
+			ctx->peers[0].lastRecvMs = nowMs;
 			uint8_t ack[NP_START_ACK_SIZE];
-			_writeHeader(ack, NP_PKT_START_ACK, 0, ctx->sessionId);
-			SocketSendTo(ctx->sock, ack, sizeof(ack), &ctx->peerAddr, ctx->peerPort);
+			_writeHeader(ack, NP_PKT_START_ACK, (uint8_t) ctx->localPlayer, 0, ctx->sessionId);
+			SocketSendTo(ctx->sock, ack, sizeof(ack), &ctx->peers[0].addr, ctx->peers[0].port);
 			++ctx->packetsSent;
 			continue;
 		}
-		if (type != NP_PKT_INPUT || (size_t) rxLen < NP_INPUT_BASE_SIZE) {
-			continue;
-		}
-		const uint8_t* body = &rx[NP_HEADER_SIZE];
-		uint32_t startFrame, ackFrame, lastFrame, csFrame, csCrc;
-		LOAD_32LE(startFrame, 0, body);
-		LOAD_32LE(ackFrame, 4, body);
-		LOAD_32LE(lastFrame, 8, body);
-		LOAD_32LE(csFrame, 12, body);
-		LOAD_32LE(csCrc, 16, body);
-		uint8_t count = body[20];
-		if (count > mCORE_NETPLAY_REDUNDANCY || (size_t) rxLen < NP_INPUT_BASE_SIZE + (size_t) count * 2) {
-			continue;
-		}
-		uint16_t remoteRb = 0;
-		LOAD_16LE(remoteRb, 22, body);
-		ctx->remoteRollbackCount = remoteRb;
 
-		ctx->haveRemotePacket = true;
-		if (lastFrame > ctx->remoteLatestFrame) {
-			ctx->remoteLatestFrame = lastFrame;
-		}
-		if (ackFrame != UINT32_MAX && (ctx->remoteAckFrame == UINT32_MAX || ackFrame > ctx->remoteAckFrame)) {
-			ctx->remoteAckFrame = ackFrame;
-		}
-		_recordRemoteChecksum(ctx, csFrame, csCrc);
-
-		for (uint8_t i = 0; i < count; ++i) {
-			uint32_t kf = startFrame + i;
-			if (ctx->confirmedRemoteFrame != UINT32_MAX && kf <= ctx->confirmedRemoteFrame) {
+		if (ctx->config.role == mNETPLAY_ROLE_HOST) {
+			if (type != NP_PKT_INPUT || (size_t) rxLen < NP_INPUT_BASE_SIZE) {
 				continue;
 			}
-			if (kf > ctx->dual.frame + (uint32_t) ctx->config.maxRollback + 32) {
+			if (senderSlot < 1 || senderSlot >= ctx->numPlayers) {
 				continue;
 			}
-			uint16_t keys = 0;
-			LOAD_16LE(keys, 24 + i * 2, body);
-			struct mCoreNetplayRemoteSlot* rslot = &ctx->remoteInputs[kf % mCORE_NETPLAY_INPUT_RING];
-			if (!rslot->confirmed || rslot->frameTag != kf) {
-				if (rslot->frameTag != kf) {
-					rslot->usedValid = false;
-					rslot->usedKeys = 0;
+			const uint8_t* body = &rx[NP_HEADER_SIZE];
+			uint32_t startFrame, ackFrame, lastFrame, csFrame, csCrc;
+			LOAD_32LE(startFrame, 0, body);
+			LOAD_32LE(ackFrame, 4, body);
+			LOAD_32LE(lastFrame, 8, body);
+			LOAD_32LE(csFrame, 12, body);
+			LOAD_32LE(csCrc, 16, body);
+			uint8_t count = body[20];
+			uint16_t remoteRb = 0;
+			LOAD_16LE(remoteRb, 22, body);
+			if (count > mCORE_NETPLAY_REDUNDANCY || (size_t) rxLen < NP_INPUT_BASE_SIZE + (size_t) count * 2) {
+				continue;
+			}
+
+			ctx->peers[senderSlot].lastRecvMs = nowMs;
+			ctx->haveRemotePacket[senderSlot] = true;
+			ctx->remoteRollbackCount[senderSlot] = remoteRb;
+			ctx->peers[senderSlot].rollbackCount = remoteRb;
+			if (lastFrame > ctx->remoteLatestFrame[senderSlot]) {
+				ctx->remoteLatestFrame[senderSlot] = lastFrame;
+				ctx->peers[senderSlot].latestFrame = lastFrame;
+			}
+			if (ackFrame != UINT32_MAX && (ctx->peers[senderSlot].ackFrame == UINT32_MAX || ackFrame > ctx->peers[senderSlot].ackFrame)) {
+				ctx->peers[senderSlot].ackFrame = ackFrame;
+			}
+			_recordRemoteChecksum(ctx, senderSlot, csFrame, csCrc);
+
+			bool advanced = _ingestSlotInputs(ctx, senderSlot, startFrame, count, &body[24]);
+			if (advanced && ctx->numPlayers > 2) {
+				_sendHostRelayPacket(ctx, senderSlot, ctx->lastSentSchedFrame);
+			}
+		} else {
+			if (type != NP_PKT_RELAY_INPUT || (size_t) rxLen < NP_RELAY_BASE_SIZE) {
+				continue;
+			}
+			const uint8_t* body = &rx[NP_HEADER_SIZE];
+			uint8_t pktNumPlayers = body[0];
+			if (pktNumPlayers != ctx->numPlayers) {
+				continue;
+			}
+			uint16_t hostRb = 0;
+			LOAD_16LE(hostRb, 2, body);
+			uint32_t hostCurFrame, hostCsFrame, hostCsCrc;
+			LOAD_32LE(hostCurFrame, 4, body);
+			LOAD_32LE(hostCsFrame, 8, body);
+			LOAD_32LE(hostCsCrc, 12, body);
+
+			ctx->lastPacketRecvMs = nowMs;
+			ctx->peers[0].lastRecvMs = nowMs;
+			ctx->haveRemotePacket[0] = true;
+			ctx->remoteRollbackCount[0] = hostRb;
+			if (hostCurFrame > ctx->remoteLatestFrame[0]) {
+				ctx->remoteLatestFrame[0] = hostCurFrame;
+			}
+			_recordRemoteChecksum(ctx, 0, hostCsFrame, hostCsCrc);
+
+			size_t offset = NP_RELAY_BASE_SIZE;
+			for (int s = 0; s < pktNumPlayers; ++s) {
+				if ((size_t) rxLen < offset + NP_RELAY_SLOT_BASE_SIZE) {
+					break;
 				}
-				rslot->frameTag = kf;
-				rslot->actualKeys = keys;
-				rslot->confirmed = true;
-			}
-		}
+				const uint8_t* sb = &rx[offset];
+				uint32_t firstFrame, slotLatest, slotConf;
+				uint16_t slotRb;
+				LOAD_32LE(firstFrame, 0, sb);
+				LOAD_32LE(slotLatest, 4, sb);
+				LOAD_32LE(slotConf, 8, sb);
+				LOAD_16LE(slotRb, 12, sb);
+				uint8_t count = sb[14];
+				if (count > mCORE_NETPLAY_REDUNDANCY || (size_t) rxLen < offset + NP_RELAY_SLOT_BASE_SIZE + (size_t) count * 2) {
+					break;
+				}
 
-		while (true) {
-			uint32_t nextFrame = (ctx->confirmedRemoteFrame == UINT32_MAX) ? 0 : (ctx->confirmedRemoteFrame + 1);
-			const struct mCoreNetplayRemoteSlot* nextSlot = &ctx->remoteInputs[nextFrame % mCORE_NETPLAY_INPUT_RING];
-			if (!nextSlot->confirmed || nextSlot->frameTag != nextFrame) {
-				break;
+				if (s == ctx->localPlayer) {
+					if (slotConf != UINT32_MAX && (ctx->peers[0].ackFrame == UINT32_MAX || slotConf > ctx->peers[0].ackFrame)) {
+						ctx->peers[0].ackFrame = slotConf;
+					}
+				} else {
+					ctx->haveRemotePacket[s] = true;
+					ctx->remoteRollbackCount[s] = slotRb;
+					if (slotLatest > ctx->remoteLatestFrame[s]) {
+						ctx->remoteLatestFrame[s] = slotLatest;
+					}
+					_ingestSlotInputs(ctx, s, firstFrame, count, &sb[NP_RELAY_SLOT_BASE_SIZE]);
+				}
+				offset += NP_RELAY_SLOT_BASE_SIZE + (size_t) count * 2;
 			}
-			ctx->confirmedRemoteFrame = nextFrame;
-			ctx->lastConfirmedRemoteKeys = nextSlot->actualKeys;
 		}
 	}
 }
 
-bool mCoreNetplayHandshake(struct mCoreNetplayContext* ctx, struct mCore* localCore, struct mCore* remoteCore, const volatile bool* abortFlag) {
-	if (!ctx || !localCore || !remoteCore) {
+bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* localCore, struct mCore* const* hostCores, const uint32_t* optionalSlotCrcs, const volatile bool* abortFlag) {
+	if (!ctx || !localCore) {
 		return false;
 	}
-	if (localCore->platform(localCore) != mPLATFORM_GBA || remoteCore->platform(remoteCore) != mPLATFORM_GBA) {
+	if (localCore->platform(localCore) != mPLATFORM_GBA) {
 		snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Netplay currently supports GBA only");
 		return false;
 	}
 
 	struct GBA* localGba = localCore->board;
-	struct GBA* remoteGba = remoteCore->board;
-	uint32_t mySlot0Crc = (ctx->config.role == mNETPLAY_ROLE_HOST) ? localGba->romCrc32 : remoteGba->romCrc32;
-	uint32_t mySlot1Crc = (ctx->config.role == mNETPLAY_ROLE_HOST) ? remoteGba->romCrc32 : localGba->romCrc32;
+	uint32_t myLocalRomCrc = localGba->romCrc32;
 	uint32_t myBiosCrc = localGba->biosChecksum;
 	bool mySkipBios = localCore->opts.skipBios;
 
-	int64_t sessionRtcEpoch = (int64_t) time(NULL);
-	uint64_t deadlineMs = _nowMs() + (uint64_t) ctx->config.timeoutMs;
-	uint8_t hostHelloAckPkt[NP_HELLO_SIZE];
-	memset(hostHelloAckPkt, 0, sizeof(hostHelloAckPkt));
+	uint64_t startMs = _nowMs();
+	uint64_t deadlineMs = startMs + (uint64_t) ctx->config.timeoutMs;
 
 	if (ctx->config.role == mNETPLAY_ROLE_HOST) {
-		bool peerJoined = false;
-		while (!peerJoined) {
+		if (!hostCores) {
+			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Host cores array is NULL");
+			return false;
+		}
+		int n = ctx->numPlayers;
+		for (int i = 0; i < n; ++i) {
+			if (!hostCores[i] || hostCores[i]->platform(hostCores[i]) != mPLATFORM_GBA) {
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "All netplay slots must be GBA ROMs");
+				return false;
+			}
+			struct GBA* g = hostCores[i]->board;
+			ctx->slotRomCrcs[i] = g->romCrc32;
+		}
+		ctx->sessionRtcEpoch = (int64_t) time(NULL);
+
+		int joinedCount = 0;
+		uint8_t joinedMask = 0x01;
+		uint64_t lastWaitBroadcastMs = 0;
+
+		while (joinedCount < n - 1) {
 			if (abortFlag && *abortFlag) {
 				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Host wait aborted");
 				return false;
 			}
-			if (_nowMs() >= deadlineMs) {
-				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out waiting for client on UDP port %d", ctx->config.hostPort);
+			uint64_t now = _nowMs();
+			if (now >= deadlineMs) {
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out waiting for %d player(s) on UDP port %d", (n - 1) - joinedCount, ctx->config.hostPort);
 				return false;
 			}
+
+			if (joinedCount > 0 && now - lastWaitBroadcastMs >= 250) {
+				lastWaitBroadcastMs = now;
+				uint8_t waitPkt[NP_LOBBY_WAIT_SIZE];
+				memset(waitPkt, 0, sizeof(waitPkt));
+				_writeHeader(waitPkt, NP_PKT_LOBBY_WAIT, 0, 0, ctx->sessionId);
+				waitPkt[NP_HEADER_SIZE + 0] = (uint8_t) n;
+				waitPkt[NP_HEADER_SIZE + 1] = joinedMask;
+				waitPkt[NP_HEADER_SIZE + 2] = (uint8_t) (joinedCount + 1);
+				for (int s = 1; s < n; ++s) {
+					if (ctx->peers[s].connected) {
+						SocketSendTo(ctx->sock, waitPkt, sizeof(waitPkt), &ctx->peers[s].addr, ctx->peers[s].port);
+						++ctx->packetsSent;
+					}
+				}
+			}
+
 			Socket reads[2] = { ctx->sock, INVALID_SOCKET };
 			SocketPoll(1, reads, NULL, NULL, 20);
 
@@ -1258,70 +1590,139 @@ bool mCoreNetplayHandshake(struct mCoreNetplayContext* ctx, struct mCore* localC
 				++ctx->packetsRecv;
 				uint8_t type = 0;
 				uint32_t sid = 0;
-				if (!_readHeader(rx, (size_t) rxLen, &type, NULL, &sid) || type != NP_PKT_HELLO || (size_t) rxLen < NP_HELLO_SIZE) {
+				if (!_readHeader(rx, (size_t) rxLen, &type, NULL, NULL, &sid) || type != NP_PKT_HELLO || (size_t) rxLen < NP_HELLO_SIZE) {
 					continue;
 				}
 				const uint8_t* body = &rx[NP_HEADER_SIZE];
-				uint32_t plat, c0, c1, bc;
+				uint32_t plat, cLocal, bc, nonce;
 				LOAD_32LE(plat, 0, body);
-				LOAD_32LE(c0, 4, body);
-				LOAD_32LE(c1, 8, body);
-				LOAD_32LE(bc, 12, body);
+				LOAD_32LE(cLocal, 4, body);
+				LOAD_32LE(bc, 8, body);
+				LOAD_32LE(nonce, 12, body);
 				bool peerSkipBios = body[16] != 0;
+				uint8_t reqSlot = body[17];
+				bool hasSlotCrcs = body[18] != 0;
+
+				// Check idempotent retry from an already-assigned client
+				int existingSlot = -1;
+				for (int s = 1; s < n; ++s) {
+					if (ctx->peers[s].connected && ctx->peers[s].clientNonce == nonce &&
+					    _addressEqual(&ctx->peers[s].addr, &srcAddr) && ctx->peers[s].port == srcPort) {
+						existingSlot = s;
+						break;
+					}
+				}
+				if (existingSlot >= 1) {
+					uint8_t ackPkt[NP_HELLO_ACK_SIZE];
+					_buildHelloAckPacket(ackPkt, ctx->sessionId, (uint8_t) n, (uint8_t) existingSlot,
+					                     (uint8_t) ctx->config.inputDelay, (uint8_t) ctx->config.maxRollback,
+					                     nonce, ctx->sessionRtcEpoch, ctx->slotRomCrcs);
+					SocketSendTo(ctx->sock, ackPkt, sizeof(ackPkt), &srcAddr, srcPort);
+					++ctx->packetsSent;
+					continue;
+				}
 
 				uint32_t rejectReason = 0;
+				int assignedSlot = -1;
 				if (plat != mPLATFORM_GBA) {
 					rejectReason = NP_REJECT_PLATFORM;
-				} else if (c0 != mySlot0Crc) {
-					rejectReason = NP_REJECT_SLOT0_ROM;
-				} else if (c1 != mySlot1Crc) {
-					rejectReason = NP_REJECT_SLOT1_ROM;
 				} else if (bc != myBiosCrc) {
 					rejectReason = NP_REJECT_BIOS;
 				} else if (peerSkipBios != mySkipBios) {
 					rejectReason = NP_REJECT_SKIP_BIOS;
+				} else if (hasSlotCrcs) {
+					for (int i = 0; i < n; ++i) {
+						uint32_t sc = 0;
+						LOAD_32LE(sc, 20 + i * 4, body);
+						if (sc != ctx->slotRomCrcs[i]) {
+							rejectReason = NP_REJECT_SLOT_ROM;
+							break;
+						}
+					}
 				}
 
-				ctx->peerAddr = srcAddr;
-				ctx->peerPort = srcPort;
-				ctx->sessionId = sid;
+				if (rejectReason == 0) {
+					if (reqSlot >= 1 && reqSlot < (uint8_t) n) {
+						if (ctx->peers[reqSlot].connected) {
+							rejectReason = NP_REJECT_SLOT_TAKEN;
+						} else if (cLocal != ctx->slotRomCrcs[reqSlot]) {
+							rejectReason = NP_REJECT_SLOT_ROM;
+						} else {
+							assignedSlot = (int) reqSlot;
+						}
+					} else {
+						bool anyOpen = false;
+						for (int s = 1; s < n; ++s) {
+							if (!ctx->peers[s].connected) {
+								anyOpen = true;
+								if (cLocal == ctx->slotRomCrcs[s]) {
+									assignedSlot = s;
+									break;
+								}
+							}
+						}
+						if (assignedSlot < 0) {
+							rejectReason = anyOpen ? NP_REJECT_SLOT_ROM : NP_REJECT_SESSION_FULL;
+						}
+					}
+				}
 
 				if (rejectReason != 0) {
 					uint8_t rej[NP_REJECT_SIZE];
-					_writeHeader(rej, NP_PKT_REJECT, 0, ctx->sessionId);
+					memset(rej, 0, sizeof(rej));
+					_writeHeader(rej, NP_PKT_REJECT, 0, 0, ctx->sessionId);
 					STORE_32LE(rejectReason, NP_HEADER_SIZE, rej);
-					SocketSendTo(ctx->sock, rej, sizeof(rej), &ctx->peerAddr, ctx->peerPort);
+					STORE_32LE(nonce, NP_HEADER_SIZE + 4, rej);
+					SocketSendTo(ctx->sock, rej, sizeof(rej), &srcAddr, srcPort);
+					++ctx->packetsSent;
+					if (rejectReason == NP_REJECT_SESSION_FULL || rejectReason == NP_REJECT_SLOT_TAKEN) {
+						continue;
+					}
 					snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "%s", _rejectReasonStr(rejectReason));
 					return false;
 				}
 
-				_buildHelloPacket(hostHelloAckPkt, NP_PKT_HELLO_ACK, ctx->sessionId, mySlot0Crc, mySlot1Crc, myBiosCrc,
-				                  mySkipBios, (uint8_t) ctx->config.inputDelay, (uint8_t) ctx->config.maxRollback, sessionRtcEpoch);
-				SocketSendTo(ctx->sock, hostHelloAckPkt, sizeof(hostHelloAckPkt), &ctx->peerAddr, ctx->peerPort);
+				ctx->peers[assignedSlot].connected = true;
+				ctx->peers[assignedSlot].addr = srcAddr;
+				ctx->peers[assignedSlot].port = srcPort;
+				ctx->peers[assignedSlot].clientNonce = nonce;
+				ctx->peers[assignedSlot].lastRecvMs = _nowMs();
+				joinedMask |= (uint8_t) (1u << assignedSlot);
+				++joinedCount;
+
+				uint8_t ackPkt[NP_HELLO_ACK_SIZE];
+				_buildHelloAckPacket(ackPkt, ctx->sessionId, (uint8_t) n, (uint8_t) assignedSlot,
+				                     (uint8_t) ctx->config.inputDelay, (uint8_t) ctx->config.maxRollback,
+				                     nonce, ctx->sessionRtcEpoch, ctx->slotRomCrcs);
+				SocketSendTo(ctx->sock, ackPkt, sizeof(ackPkt), &srcAddr, srcPort);
 				++ctx->packetsSent;
-				peerJoined = true;
-				break;
+
+				if (n > 2) {
+					printf("Lobby: %d/%d players connected (slot %d joined)...\n", joinedCount + 1, n, assignedSlot);
+					fflush(stdout);
+				}
 			}
 		}
+		ctx->lobbyDone = true;
+		return true;
 	} else {
 		uint64_t lastHelloMs = 0;
-		bool gotAck = false;
-		while (!gotAck) {
+		while (true) {
 			if (abortFlag && *abortFlag) {
 				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Client connection aborted");
 				return false;
 			}
-			if (_nowMs() >= deadlineMs) {
+			uint64_t now = _nowMs();
+			if (now >= deadlineMs) {
 				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out connecting to %s:%d", ctx->config.joinHost, ctx->config.joinPort);
 				return false;
 			}
-			uint64_t now = _nowMs();
 			if (now - lastHelloMs >= 50) {
 				lastHelloMs = now;
 				uint8_t hello[NP_HELLO_SIZE];
-				_buildHelloPacket(hello, NP_PKT_HELLO, ctx->sessionId, mySlot0Crc, mySlot1Crc, myBiosCrc,
-				                  mySkipBios, (uint8_t) ctx->config.inputDelay, (uint8_t) ctx->config.maxRollback, 0);
-				SocketSendTo(ctx->sock, hello, sizeof(hello), &ctx->peerAddr, ctx->peerPort);
+				_buildHelloPacket(hello, myLocalRomCrc, myBiosCrc, ctx->clientNonce, mySkipBios,
+				                  ctx->config.requestedSlot, optionalSlotCrcs);
+				SocketSendTo(ctx->sock, hello, sizeof(hello), &ctx->peers[0].addr, ctx->peers[0].port);
 				++ctx->packetsSent;
 			}
 
@@ -1336,19 +1737,34 @@ bool mCoreNetplayHandshake(struct mCoreNetplayContext* ctx, struct mCore* localC
 				++ctx->packetsRecv;
 				uint8_t type = 0;
 				uint32_t sid = 0;
-				if (!_readHeader(rx, (size_t) rxLen, &type, NULL, &sid) || sid != ctx->sessionId) {
+				if (!_readHeader(rx, (size_t) rxLen, &type, NULL, NULL, &sid)) {
 					continue;
 				}
 				if (type == NP_PKT_REJECT && (size_t) rxLen >= NP_REJECT_SIZE) {
 					uint32_t reason = 0;
+					uint32_t nonce = 0;
 					LOAD_32LE(reason, NP_HEADER_SIZE, rx);
+					LOAD_32LE(nonce, NP_HEADER_SIZE + 4, rx);
+					if (nonce != ctx->clientNonce) {
+						continue;
+					}
 					snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "%s", _rejectReasonStr(reason));
 					return false;
 				}
-				if (type == NP_PKT_HELLO_ACK && (size_t) rxLen >= NP_HELLO_SIZE) {
+				if (type == NP_PKT_HELLO_ACK && (size_t) rxLen >= NP_HELLO_ACK_SIZE) {
 					const uint8_t* body = &rx[NP_HEADER_SIZE];
-					int hostDelay = (int) body[17];
-					int hostMaxRb = (int) body[18];
+					uint32_t nonce = 0;
+					LOAD_32LE(nonce, 4, body);
+					if (nonce != ctx->clientNonce) {
+						continue;
+					}
+					int np = (int) body[0];
+					int assigned = (int) body[1];
+					if (np < 2 || np > mCORE_NETPLAY_MAX_PLAYERS || assigned < 1 || assigned >= np) {
+						continue;
+					}
+					int hostDelay = (int) body[2];
+					int hostMaxRb = (int) body[3];
 					if (hostDelay < 0) {
 						hostDelay = 0;
 					} else if (hostDelay > 6) {
@@ -1359,131 +1775,499 @@ bool mCoreNetplayHandshake(struct mCoreNetplayContext* ctx, struct mCore* localC
 					} else if (hostMaxRb > mCORE_NETPLAY_MAX_ROLLBACK) {
 						hostMaxRb = mCORE_NETPLAY_MAX_ROLLBACK;
 					}
+					ctx->sessionId = sid;
+					ctx->numPlayers = np;
+					ctx->localPlayer = assigned;
 					ctx->config.inputDelay = hostDelay;
 					ctx->config.maxRollback = hostMaxRb;
 					uint64_t epochVal = 0;
-					LOAD_64LE(epochVal, NP_HEADER_SIZE + 20, rx);
-					sessionRtcEpoch = (int64_t) epochVal;
-					gotAck = true;
-					break;
+					LOAD_64LE(epochVal, 8, body);
+					ctx->sessionRtcEpoch = (int64_t) epochVal;
+					for (int i = 0; i < np; ++i) {
+						LOAD_32LE(ctx->slotRomCrcs[i], 16 + i * 4, body);
+					}
+					ctx->peers[0].connected = true;
+					ctx->peers[0].lastRecvMs = _nowMs();
+					ctx->lobbyDone = true;
+					return true;
 				}
 			}
 		}
 	}
+}
 
-	// Bidirectional asymmetric save transfer
-	struct mNetplaySavePayload* localSave = calloc(1, sizeof(*localSave));
-	struct mNetplaySavePayload* remoteSave = calloc(1, sizeof(*remoteSave));
-	if (!localSave || !remoteSave) {
-		free(localSave);
-		free(remoteSave);
+bool mCoreNetplayHandshakeSync(struct mCoreNetplayContext* ctx, struct mCore* const* cores, const volatile bool* abortFlag) {
+	if (!ctx || !ctx->lobbyDone || !cores) {
+		return false;
+	}
+	int n = ctx->numPlayers;
+	if (n < 2 || n > mCORE_NETPLAY_MAX_PLAYERS) {
+		return false;
+	}
+	for (int i = 0; i < n; ++i) {
+		if (!cores[i] || cores[i]->platform(cores[i]) != mPLATFORM_GBA) {
+			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Missing or non-GBA core for slot %d", i);
+			return false;
+		}
+		struct GBA* g = cores[i]->board;
+		if (g->romCrc32 != ctx->slotRomCrcs[i]) {
+			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "ROM CRC mismatch on slot %d", i);
+			return false;
+		}
+	}
+
+	struct mNetplaySavePayload* payloads = calloc((size_t) n, sizeof(*payloads));
+	if (!payloads) {
 		snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Out of memory during save exchange");
 		return false;
 	}
-	_captureSavePayload(localCore, localSave);
-	uint8_t hostRecvBmp[16] = {0};
-	uint8_t clientRecvBmp[16] = {0};
+	_captureSavePayload(cores[ctx->localPlayer], &payloads[ctx->localPlayer]);
 
-	bool saveOk = false;
-	if (ctx->config.role == mNETPLAY_ROLE_HOST) {
-		saveOk = _sendSavePhase(ctx, 0, localSave, NULL, 0, hostHelloAckPkt, abortFlag, deadlineMs) &&
-		         _recvSavePhase(ctx, 1, remoteSave, hostRecvBmp, abortFlag, deadlineMs);
-	} else {
-		saveOk = _recvSavePhase(ctx, 0, remoteSave, clientRecvBmp, abortFlag, deadlineMs) &&
-		         _sendSavePhase(ctx, 1, localSave, clientRecvBmp, 0, NULL, abortFlag, deadlineMs);
-	}
-	if (!saveOk) {
-		free(localSave);
-		free(remoteSave);
-		return false;
+	uint64_t startMs = _nowMs();
+	uint64_t deadlineMs = startMs + (uint64_t) ctx->config.timeoutMs;
+	uint64_t absMaxMs = startMs + 180000ULL;
+	if (deadlineMs > absMaxMs) {
+		deadlineMs = absMaxMs;
 	}
 
-	// START / START_ACK barrier
 	if (ctx->config.role == mNETPLAY_ROLE_HOST) {
-		uint64_t lastStartMs = 0;
-		bool gotStartAck = false;
-		while (!gotStartAck) {
-			if (abortFlag && *abortFlag) {
-				free(localSave);
-				free(remoteSave);
-				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Start barrier aborted");
-				return false;
+		// Phase 2A: Gather saves from all Clients (1..n-1)
+		bool gathered[mCORE_NETPLAY_MAX_PLAYERS] = {false};
+		bool gatherHaveMeta[mCORE_NETPLAY_MAX_PLAYERS] = {false};
+		uint16_t gatherTotal[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+		uint8_t gatherBmp[mCORE_NETPLAY_MAX_PLAYERS][16] = {{0}};
+		gathered[0] = true;
+
+		uint64_t lastReadyMs = 0;
+		while (true) {
+			bool allGathered = true;
+			for (int s = 1; s < n; ++s) {
+				if (!gathered[s]) {
+					allGathered = false;
+					break;
+				}
 			}
-			if (_nowMs() >= deadlineMs) {
-				free(localSave);
-				free(remoteSave);
-				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out at start barrier");
+			if (allGathered) {
+				break;
+			}
+			if (abortFlag && *abortFlag) {
+				free(payloads);
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Netplay handshake aborted");
 				return false;
 			}
 			uint64_t now = _nowMs();
-			if (now - lastStartMs >= 25) {
-				lastStartMs = now;
-				_sendSaveAck(ctx, 1, hostRecvBmp);
-				uint8_t startPkt[NP_START_SIZE];
-				memset(startPkt, 0, sizeof(startPkt));
-				_writeHeader(startPkt, NP_PKT_START, 0, ctx->sessionId);
-				STORE_64LE((uint64_t) sessionRtcEpoch, NP_HEADER_SIZE, startPkt);
-				SocketSendTo(ctx->sock, startPkt, sizeof(startPkt), &ctx->peerAddr, ctx->peerPort);
-				++ctx->packetsSent;
+			if (now >= deadlineMs) {
+				free(payloads);
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out gathering client savedata");
+				return false;
 			}
+			if (now - lastReadyMs >= 40) {
+				lastReadyMs = now;
+				uint8_t readyPkt[NP_LOBBY_READY_SIZE];
+				_writeHeader(readyPkt, NP_PKT_LOBBY_READY, 0, 0, ctx->sessionId);
+				for (int s = 1; s < n; ++s) {
+					if (!gatherHaveMeta[s]) {
+						SocketSendTo(ctx->sock, readyPkt, sizeof(readyPkt), &ctx->peers[s].addr, ctx->peers[s].port);
+						++ctx->packetsSent;
+					}
+				}
+			}
+
 			Socket reads[2] = { ctx->sock, INVALID_SOCKET };
 			SocketPoll(1, reads, NULL, NULL, 10);
+
 			uint8_t rx[NP_SAVE_CHUNK_MAX_PKT];
 			struct Address srcAddr;
 			int srcPort = 0;
 			ssize_t rxLen;
 			while ((rxLen = SocketRecvFrom(ctx->sock, rx, sizeof(rx), &srcAddr, &srcPort)) > 0) {
 				++ctx->packetsRecv;
-				uint8_t type = 0;
+				uint8_t type = 0, senderSlot = 0;
 				uint32_t sid = 0;
-				if (!_readHeader(rx, (size_t) rxLen, &type, NULL, &sid) || sid != ctx->sessionId) {
+				if (!_readHeader(rx, (size_t) rxLen, &type, &senderSlot, NULL, &sid)) {
 					continue;
 				}
-				if (type == NP_PKT_START_ACK || type == NP_PKT_INPUT) {
-					gotStartAck = true;
+				if (type == NP_PKT_HELLO && (size_t) rxLen >= NP_HELLO_SIZE) {
+					uint32_t nonce = 0;
+					LOAD_32LE(nonce, NP_HEADER_SIZE + 12, rx);
+					for (int s = 1; s < n; ++s) {
+						if (ctx->peers[s].clientNonce == nonce) {
+							uint8_t ackPkt[NP_HELLO_ACK_SIZE];
+							_buildHelloAckPacket(ackPkt, ctx->sessionId, (uint8_t) n, (uint8_t) s,
+							                     (uint8_t) ctx->config.inputDelay, (uint8_t) ctx->config.maxRollback,
+							                     nonce, ctx->sessionRtcEpoch, ctx->slotRomCrcs);
+							SocketSendTo(ctx->sock, ackPkt, sizeof(ackPkt), &srcAddr, srcPort);
+							++ctx->packetsSent;
+							break;
+						}
+					}
+					continue;
+				}
+				if (sid != ctx->sessionId || senderSlot < 1 || senderSlot >= n) {
+					continue;
+				}
+				if (type == NP_PKT_BYE) {
+					free(payloads);
+					_broadcastBye(ctx, senderSlot, senderSlot, 0);
+					snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Player %u (slot %u) disconnected", (unsigned) (senderSlot + 1), (unsigned) senderSlot);
+					return false;
+				}
+				if (type == NP_PKT_SAVE_CHUNK && (size_t) rxLen >= NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE) {
+					const uint8_t* sh = &rx[NP_HEADER_SIZE];
+					uint8_t owner = sh[0];
+					if (owner != senderSlot) {
+						continue;
+					}
+					uint16_t chunkIdx, tc, chunkLen;
+					uint32_t totalSize, st;
+					LOAD_16LE(chunkIdx, 4, sh);
+					LOAD_16LE(tc, 6, sh);
+					LOAD_32LE(totalSize, 8, sh);
+					LOAD_32LE(st, 12, sh);
+					LOAD_16LE(chunkLen, 16, sh);
+					if (tc == 0 || tc > 128 || chunkIdx >= tc || totalSize > mCORE_NETPLAY_MAX_SAVE_SIZE) {
+						continue;
+					}
+					if ((size_t) rxLen < (size_t) (NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE + chunkLen)) {
+						continue;
+					}
+					if (!gatherHaveMeta[owner]) {
+						gatherTotal[owner] = tc;
+						payloads[owner].totalSize = totalSize;
+						payloads[owner].saveType = (int32_t) st;
+						payloads[owner].hasRtc = sh[1];
+						payloads[owner].rtcControl = sh[2];
+						memcpy(payloads[owner].rtcTime, &sh[18], 7);
+						uint64_t val64 = 0;
+						LOAD_64LE(val64, 25, sh);
+						payloads[owner].rtcLastLatch = (int64_t) val64;
+						LOAD_64LE(val64, 33, sh);
+						payloads[owner].rtcOffset = (int64_t) val64;
+						gatherHaveMeta[owner] = true;
+					}
+					uint32_t offset = (uint32_t) chunkIdx * mCORE_NETPLAY_SAVE_CHUNK;
+					if (chunkLen > 0 && offset + chunkLen <= mCORE_NETPLAY_MAX_SAVE_SIZE) {
+						memcpy(&payloads[owner].data[offset], sh + NP_SAVE_HEADER_SIZE, chunkLen);
+					}
+					_bitmapSet(gatherBmp[owner], chunkIdx);
+					_sendSaveAckTo(ctx, &ctx->peers[owner].addr, ctx->peers[owner].port, owner, gatherBmp[owner]);
+					if (_bitmapAllSet(gatherBmp[owner], gatherTotal[owner])) {
+						gathered[owner] = true;
+					}
+				}
+			}
+		}
+
+		// Phase 2B: Broadcast all other slots' saves to each Client
+		uint16_t payloadChunks[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+		for (int k = 0; k < n; ++k) {
+			payloadChunks[k] = _payloadTotalChunks(&payloads[k]);
+		}
+		uint8_t bcastAck[mCORE_NETPLAY_MAX_PLAYERS][mCORE_NETPLAY_MAX_PLAYERS][16] = {{{0}}};
+		bool bcastDone[mCORE_NETPLAY_MAX_PLAYERS][mCORE_NETPLAY_MAX_PLAYERS] = {{false}};
+		for (int s = 1; s < n; ++s) {
+			bcastDone[s][s] = true;
+		}
+		uint64_t lastBurstMs = 0;
+
+		while (true) {
+			bool allBcast = true;
+			for (int s = 1; s < n && allBcast; ++s) {
+				for (int k = 0; k < n; ++k) {
+					if (!bcastDone[s][k]) {
+						allBcast = false;
+						break;
+					}
+				}
+			}
+			if (allBcast) {
+				break;
+			}
+			if (abortFlag && *abortFlag) {
+				free(payloads);
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Netplay handshake aborted");
+				return false;
+			}
+			uint64_t now = _nowMs();
+			if (now >= deadlineMs) {
+				free(payloads);
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out broadcasting savedata");
+				return false;
+			}
+			if (now - lastBurstMs >= 20) {
+				lastBurstMs = now;
+				for (int s = 1; s < n; ++s) {
+					for (int k = 0; k < n; ++k) {
+						if (bcastDone[s][k]) {
+							continue;
+						}
+						int sentThisBurst = 0;
+						for (uint16_t c = 0; c < payloadChunks[k] && sentThisBurst < 8; ++c) {
+							if (_bitmapGet(bcastAck[s][k], c)) {
+								continue;
+							}
+							_sendSaveChunkTo(ctx, &ctx->peers[s].addr, ctx->peers[s].port, (uint8_t) k, &payloads[k], c, payloadChunks[k]);
+							++sentThisBurst;
+						}
+						break;
+					}
+				}
+			}
+
+			Socket reads[2] = { ctx->sock, INVALID_SOCKET };
+			SocketPoll(1, reads, NULL, NULL, 10);
+
+			uint8_t rx[NP_SAVE_CHUNK_MAX_PKT];
+			struct Address srcAddr;
+			int srcPort = 0;
+			ssize_t rxLen;
+			while ((rxLen = SocketRecvFrom(ctx->sock, rx, sizeof(rx), &srcAddr, &srcPort)) > 0) {
+				++ctx->packetsRecv;
+				uint8_t type = 0, senderSlot = 0;
+				uint32_t sid = 0;
+				if (!_readHeader(rx, (size_t) rxLen, &type, &senderSlot, NULL, &sid) || sid != ctx->sessionId) {
+					continue;
+				}
+				if (senderSlot < 1 || senderSlot >= n) {
+					continue;
+				}
+				if (type == NP_PKT_BYE) {
+					free(payloads);
+					_broadcastBye(ctx, senderSlot, senderSlot, 0);
+					snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Player %u (slot %u) disconnected", (unsigned) (senderSlot + 1), (unsigned) senderSlot);
+					return false;
+				}
+				if (type == NP_PKT_SAVE_CHUNK && (size_t) rxLen >= NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE && rx[NP_HEADER_SIZE] == senderSlot) {
+					_sendSaveAckTo(ctx, &ctx->peers[senderSlot].addr, ctx->peers[senderSlot].port, senderSlot, gatherBmp[senderSlot]);
+				} else if (type == NP_PKT_SAVE_ACK && (size_t) rxLen >= NP_SAVE_ACK_SIZE) {
+					uint8_t owner = rx[NP_HEADER_SIZE];
+					if (owner < n && owner != senderSlot) {
+						for (int i = 0; i < 16; ++i) {
+							bcastAck[senderSlot][owner][i] |= rx[NP_HEADER_SIZE + 4 + i];
+						}
+						if (_bitmapAllSet(bcastAck[senderSlot][owner], payloadChunks[owner])) {
+							bcastDone[senderSlot][owner] = true;
+						}
+					}
+				}
+			}
+		}
+
+		// Phase 3: START / START_ACK barrier
+		bool startAcked[mCORE_NETPLAY_MAX_PLAYERS] = {false};
+		startAcked[0] = true;
+		uint64_t lastStartMs = 0;
+		while (true) {
+			bool allAcked = true;
+			for (int s = 1; s < n; ++s) {
+				if (!startAcked[s]) {
+					allAcked = false;
 					break;
+				}
+			}
+			if (allAcked) {
+				break;
+			}
+			if (abortFlag && *abortFlag) {
+				free(payloads);
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Start barrier aborted");
+				return false;
+			}
+			uint64_t now = _nowMs();
+			if (now >= deadlineMs) {
+				free(payloads);
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out at start barrier");
+				return false;
+			}
+			if (now - lastStartMs >= 25) {
+				lastStartMs = now;
+				uint8_t startPkt[NP_START_SIZE];
+				memset(startPkt, 0, sizeof(startPkt));
+				_writeHeader(startPkt, NP_PKT_START, 0, 0, ctx->sessionId);
+				STORE_64LE((uint64_t) ctx->sessionRtcEpoch, NP_HEADER_SIZE, startPkt);
+				startPkt[NP_HEADER_SIZE + 8] = (uint8_t) n;
+				for (int s = 1; s < n; ++s) {
+					if (!startAcked[s]) {
+						SocketSendTo(ctx->sock, startPkt, sizeof(startPkt), &ctx->peers[s].addr, ctx->peers[s].port);
+						++ctx->packetsSent;
+					}
+				}
+			}
+			Socket reads[2] = { ctx->sock, INVALID_SOCKET };
+			SocketPoll(1, reads, NULL, NULL, 10);
+
+			uint8_t rx[NP_SAVE_CHUNK_MAX_PKT];
+			struct Address srcAddr;
+			int srcPort = 0;
+			ssize_t rxLen;
+			while ((rxLen = SocketRecvFrom(ctx->sock, rx, sizeof(rx), &srcAddr, &srcPort)) > 0) {
+				++ctx->packetsRecv;
+				uint8_t type = 0, senderSlot = 0;
+				uint32_t sid = 0;
+				if (!_readHeader(rx, (size_t) rxLen, &type, &senderSlot, NULL, &sid) || sid != ctx->sessionId) {
+					continue;
+				}
+				if (senderSlot < 1 || senderSlot >= n) {
+					continue;
+				}
+				if (type == NP_PKT_BYE) {
+					free(payloads);
+					_broadcastBye(ctx, senderSlot, senderSlot, 0);
+					snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Player %u (slot %u) disconnected", (unsigned) (senderSlot + 1), (unsigned) senderSlot);
+					return false;
+				}
+				if (type == NP_PKT_SAVE_CHUNK && (size_t) rxLen >= NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE && rx[NP_HEADER_SIZE] == senderSlot) {
+					_sendSaveAckTo(ctx, &ctx->peers[senderSlot].addr, ctx->peers[senderSlot].port, senderSlot, gatherBmp[senderSlot]);
+				} else if (type == NP_PKT_START_ACK || type == NP_PKT_INPUT) {
+					startAcked[senderSlot] = true;
 				}
 			}
 		}
 	} else {
+		// Client: wait for LOBBY_READY (while LOBBY_WAIT extends timeout), upload own save, receive all other saves, wait for START
+		bool lobbyReady = false;
+		uint16_t myTotalChunks = _payloadTotalChunks(&payloads[ctx->localPlayer]);
+		uint8_t sendAckBmp[16] = {0};
+		bool sendDone = false;
+
+		uint8_t recvBmp[mCORE_NETPLAY_MAX_PLAYERS][16] = {{0}};
+		uint16_t recvTotal[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+		bool recvHaveMeta[mCORE_NETPLAY_MAX_PLAYERS] = {false};
+		bool recvDone[mCORE_NETPLAY_MAX_PLAYERS] = {false};
+		recvDone[ctx->localPlayer] = true;
+
+		uint64_t lastBurstMs = 0;
 		bool gotStart = false;
+
 		while (!gotStart) {
 			if (abortFlag && *abortFlag) {
-				free(localSave);
-				free(remoteSave);
-				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Start barrier aborted");
+				free(payloads);
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Netplay handshake aborted");
 				return false;
 			}
-			if (_nowMs() >= deadlineMs) {
-				free(localSave);
-				free(remoteSave);
-				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out waiting for Host START");
+			uint64_t now = _nowMs();
+			if (now >= deadlineMs) {
+				free(payloads);
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out syncing savedata / waiting for Host START");
 				return false;
 			}
+			if (lobbyReady && !sendDone && now - lastBurstMs >= 20) {
+				lastBurstMs = now;
+				int sentThisBurst = 0;
+				for (uint16_t c = 0; c < myTotalChunks && sentThisBurst < 8; ++c) {
+					if (_bitmapGet(sendAckBmp, c)) {
+						continue;
+					}
+					_sendSaveChunkTo(ctx, &ctx->peers[0].addr, ctx->peers[0].port, (uint8_t) ctx->localPlayer, &payloads[ctx->localPlayer], c, myTotalChunks);
+					++sentThisBurst;
+				}
+			}
+
 			Socket reads[2] = { ctx->sock, INVALID_SOCKET };
 			SocketPoll(1, reads, NULL, NULL, 10);
+
 			uint8_t rx[NP_SAVE_CHUNK_MAX_PKT];
 			struct Address srcAddr;
 			int srcPort = 0;
 			ssize_t rxLen;
 			while ((rxLen = SocketRecvFrom(ctx->sock, rx, sizeof(rx), &srcAddr, &srcPort)) > 0) {
 				++ctx->packetsRecv;
-				uint8_t type = 0;
+				uint8_t type = 0, senderSlot = 0;
 				uint32_t sid = 0;
-				if (!_readHeader(rx, (size_t) rxLen, &type, NULL, &sid) || sid != ctx->sessionId) {
+				if (!_readHeader(rx, (size_t) rxLen, &type, &senderSlot, NULL, &sid) || sid != ctx->sessionId) {
 					continue;
 				}
-				if (type == NP_PKT_SAVE_CHUNK && rx[NP_HEADER_SIZE] == 0) {
-					_sendSaveAck(ctx, 0, clientRecvBmp);
-				} else if (type == NP_PKT_START || type == NP_PKT_INPUT) {
+				if (type == NP_PKT_BYE) {
+					uint8_t discSlot = (size_t) rxLen >= NP_BYE_SIZE ? rx[NP_HEADER_SIZE] : 0;
+					free(payloads);
+					snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Player %u (slot %u) disconnected", (unsigned) (discSlot + 1), (unsigned) discSlot);
+					return false;
+				}
+				if (type == NP_PKT_LOBBY_WAIT) {
+					uint64_t newDeadline = _nowMs() + (uint64_t) ctx->config.timeoutMs;
+					deadlineMs = newDeadline < absMaxMs ? newDeadline : absMaxMs;
+					continue;
+				}
+				if (type == NP_PKT_LOBBY_READY) {
+					lobbyReady = true;
+					continue;
+				}
+				if (type == NP_PKT_SAVE_ACK && (size_t) rxLen >= NP_SAVE_ACK_SIZE) {
+					lobbyReady = true;
+					uint8_t owner = rx[NP_HEADER_SIZE];
+					if (owner == (uint8_t) ctx->localPlayer) {
+						for (int i = 0; i < 16; ++i) {
+							sendAckBmp[i] |= rx[NP_HEADER_SIZE + 4 + i];
+						}
+						if (_bitmapAllSet(sendAckBmp, myTotalChunks)) {
+							sendDone = true;
+						}
+					}
+					continue;
+				}
+				if (type == NP_PKT_SAVE_CHUNK && (size_t) rxLen >= NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE) {
+					lobbyReady = true;
+					const uint8_t* sh = &rx[NP_HEADER_SIZE];
+					uint8_t owner = sh[0];
+					if (owner >= n || owner == (uint8_t) ctx->localPlayer) {
+						continue;
+					}
+					uint16_t chunkIdx, tc, chunkLen;
+					uint32_t totalSize, st;
+					LOAD_16LE(chunkIdx, 4, sh);
+					LOAD_16LE(tc, 6, sh);
+					LOAD_32LE(totalSize, 8, sh);
+					LOAD_32LE(st, 12, sh);
+					LOAD_16LE(chunkLen, 16, sh);
+					if (tc == 0 || tc > 128 || chunkIdx >= tc || totalSize > mCORE_NETPLAY_MAX_SAVE_SIZE) {
+						continue;
+					}
+					if ((size_t) rxLen < (size_t) (NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE + chunkLen)) {
+						continue;
+					}
+					if (!recvHaveMeta[owner]) {
+						recvTotal[owner] = tc;
+						payloads[owner].totalSize = totalSize;
+						payloads[owner].saveType = (int32_t) st;
+						payloads[owner].hasRtc = sh[1];
+						payloads[owner].rtcControl = sh[2];
+						memcpy(payloads[owner].rtcTime, &sh[18], 7);
+						uint64_t val64 = 0;
+						LOAD_64LE(val64, 25, sh);
+						payloads[owner].rtcLastLatch = (int64_t) val64;
+						LOAD_64LE(val64, 33, sh);
+						payloads[owner].rtcOffset = (int64_t) val64;
+						recvHaveMeta[owner] = true;
+					}
+					uint32_t offset = (uint32_t) chunkIdx * mCORE_NETPLAY_SAVE_CHUNK;
+					if (chunkLen > 0 && offset + chunkLen <= mCORE_NETPLAY_MAX_SAVE_SIZE) {
+						memcpy(&payloads[owner].data[offset], sh + NP_SAVE_HEADER_SIZE, chunkLen);
+					}
+					_bitmapSet(recvBmp[owner], chunkIdx);
+					_sendSaveAckTo(ctx, &ctx->peers[0].addr, ctx->peers[0].port, owner, recvBmp[owner]);
+					if (_bitmapAllSet(recvBmp[owner], recvTotal[owner])) {
+						recvDone[owner] = true;
+					}
+					continue;
+				}
+				if (type == NP_PKT_START || type == NP_PKT_RELAY_INPUT) {
+					bool allRecv = sendDone;
+					for (int k = 0; k < n && allRecv; ++k) {
+						if (!recvDone[k]) {
+							allRecv = false;
+						}
+					}
+					if (!allRecv) {
+						continue;
+					}
 					if (type == NP_PKT_START && (size_t) rxLen >= NP_START_SIZE) {
 						uint64_t val64 = 0;
 						LOAD_64LE(val64, NP_HEADER_SIZE, rx);
-						sessionRtcEpoch = (int64_t) val64;
+						ctx->sessionRtcEpoch = (int64_t) val64;
 					}
 					uint8_t ack[NP_START_ACK_SIZE];
-					_writeHeader(ack, NP_PKT_START_ACK, 0, ctx->sessionId);
-					SocketSendTo(ctx->sock, ack, sizeof(ack), &ctx->peerAddr, ctx->peerPort);
+					_writeHeader(ack, NP_PKT_START_ACK, (uint8_t) ctx->localPlayer, 0, ctx->sessionId);
+					SocketSendTo(ctx->sock, ack, sizeof(ack), &ctx->peers[0].addr, ctx->peers[0].port);
 					++ctx->packetsSent;
 					gotStart = true;
 					break;
@@ -1492,52 +2276,77 @@ bool mCoreNetplayHandshake(struct mCoreNetplayContext* ctx, struct mCore* localC
 		}
 	}
 
-	struct mCore* core0 = (ctx->config.role == mNETPLAY_ROLE_HOST) ? localCore : remoteCore;
-	struct mCore* core1 = (ctx->config.role == mNETPLAY_ROLE_HOST) ? remoteCore : localCore;
-	int localPlayer = (ctx->config.role == mNETPLAY_ROLE_HOST) ? 0 : 1;
-
-	if (!mCoreDualGBAInit(&ctx->dual, core0, core1, localPlayer, sessionRtcEpoch)) {
-		free(localSave);
-		free(remoteSave);
-		snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Failed to initialize Dual-GBA lockstep cores");
+	if (!mCoreMultiGBAInit(&ctx->multi, cores, n, ctx->localPlayer, ctx->sessionRtcEpoch)) {
+		free(payloads);
+		snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Failed to initialize Multi-GBA lockstep cores");
 		return false;
 	}
 
-	_applySavePayload(localCore, localSave);
+	for (int i = 0; i < n; ++i) {
+		_applySavePayload(cores[i], &payloads[i]);
+		_forceDeterministicCoreConfig(ctx->multi.cores[i], &ctx->multi.rtcSources[i]);
+	}
 	ctx->localSaveMasked = true;
-	_applySavePayload(remoteCore, remoteSave);
-	free(localSave);
-	free(remoteSave);
-
-	_forceDeterministicCoreConfig(ctx->dual.cores[0], &ctx->dual.rtcSources[0]);
-	_forceDeterministicCoreConfig(ctx->dual.cores[1], &ctx->dual.rtcSources[1]);
+	free(payloads);
 
 	for (int f = 0; f < ctx->config.inputDelay; ++f) {
 		ctx->localInputs[f].frameTag = (uint32_t) f;
 		ctx->localInputs[f].keys = 0;
 		ctx->localInputs[f].valid = true;
-		ctx->remoteInputs[f].frameTag = (uint32_t) f;
-		ctx->remoteInputs[f].actualKeys = 0;
-		ctx->remoteInputs[f].usedKeys = 0;
-		ctx->remoteInputs[f].confirmed = true;
-		ctx->remoteInputs[f].usedValid = true;
-		ctx->confirmedRemoteFrame = (uint32_t) f;
+		for (int s = 0; s < n; ++s) {
+			if (s == ctx->localPlayer) {
+				continue;
+			}
+			ctx->remoteInputs[s][f].frameTag = (uint32_t) f;
+			ctx->remoteInputs[s][f].actualKeys = 0;
+			ctx->remoteInputs[s][f].usedKeys = 0;
+			ctx->remoteInputs[s][f].confirmed = true;
+			ctx->remoteInputs[s][f].usedValid = true;
+			ctx->confirmedRemoteFrame[s] = (uint32_t) f;
+		}
 	}
 	ctx->verifiedFrame = (uint32_t) ctx->config.inputDelay;
 
-	mCoreDualGBASaveSnapshot(&ctx->dual, 0);
-	ctx->lastPacketRecvMs = _nowMs();
+	mCoreMultiGBASaveSnapshot(&ctx->multi, 0);
+	uint64_t nowMs = _nowMs();
+	ctx->lastPacketRecvMs = nowMs;
+	for (int s = 0; s < n; ++s) {
+		ctx->peers[s].lastRecvMs = nowMs;
+	}
 	ctx->connected = true;
 	return true;
 }
 
-static uint16_t _selectRemoteKeysForFrame(struct mCoreNetplayContext* ctx, uint32_t frame) {
-	struct mCoreNetplayRemoteSlot* rslot = &ctx->remoteInputs[frame % mCORE_NETPLAY_INPUT_RING];
+bool mCoreNetplayHandshake(struct mCoreNetplayContext* ctx, struct mCore* localCore, struct mCore* remoteCore, const volatile bool* abortFlag) {
+	if (!ctx || !localCore || !remoteCore) {
+		return false;
+	}
+	if (ctx->config.role == mNETPLAY_ROLE_HOST) {
+		ctx->config.numPlayers = 2;
+		ctx->numPlayers = 2;
+		struct mCore* hostCores[2] = { localCore, remoteCore };
+		if (!mCoreNetplayHandshakeLobby(ctx, localCore, hostCores, NULL, abortFlag)) {
+			return false;
+		}
+		return mCoreNetplayHandshakeSync(ctx, hostCores, abortFlag);
+	} else {
+		if (!mCoreNetplayHandshakeLobby(ctx, localCore, NULL, NULL, abortFlag)) {
+			return false;
+		}
+		struct mCore* clientCores[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+		clientCores[0] = remoteCore;
+		clientCores[1] = localCore;
+		return mCoreNetplayHandshakeSync(ctx, clientCores, abortFlag);
+	}
+}
+
+static uint16_t _selectRemoteKeysForFrame(struct mCoreNetplayContext* ctx, int slot, uint32_t frame) {
+	struct mCoreNetplayRemoteSlot* rslot = &ctx->remoteInputs[slot][frame % mCORE_NETPLAY_INPUT_RING];
 	uint16_t keys;
 	if (rslot->confirmed && rslot->frameTag == frame) {
 		keys = rslot->actualKeys;
 	} else {
-		keys = ctx->lastConfirmedRemoteKeys;
+		keys = ctx->lastConfirmedRemoteKeys[slot];
 		if (rslot->frameTag != frame) {
 			rslot->frameTag = frame;
 			rslot->confirmed = false;
@@ -1551,16 +2360,16 @@ static uint16_t _selectRemoteKeysForFrame(struct mCoreNetplayContext* ctx, uint3
 
 static bool _executeShadowJob(struct mCoreNetplayContext* ctx) {
 	if (ctx->raJobType == mNETPLAY_RA_JOB_STEP_ONE) {
-		mCoreDualGBAStepFrame(&ctx->raDual, ctx->raJobK0[0], ctx->raJobK1[0], false, true, NULL);
+		mCoreMultiGBAStepFrame(&ctx->raMulti, ctx->raJobKeys[0], false, true, NULL);
 		return true;
 	}
 	if (ctx->raJobType == mNETPLAY_RA_JOB_RESYNC) {
-		if (!mCoreDualGBARestoreSnapshotFrom(&ctx->raDual, ctx->runAheadBaseSnap)) {
+		if (!mCoreMultiGBARestoreSnapshotFrom(&ctx->raMulti, ctx->runAheadBaseSnap)) {
 			return false;
 		}
 		for (int j = 0; j < ctx->raJobFrames; ++j) {
 			bool isFinal = (j == ctx->raJobFrames - 1);
-			mCoreDualGBAStepFrame(&ctx->raDual, ctx->raJobK0[j], ctx->raJobK1[j], !isFinal, true, NULL);
+			mCoreMultiGBAStepFrame(&ctx->raMulti, ctx->raJobKeys[j], !isFinal, true, NULL);
 		}
 		return true;
 	}
@@ -1598,12 +2407,11 @@ static THREAD_ENTRY _netplayRunAheadThread(void* context) {
 }
 #endif
 
-static void _startShadowJob(struct mCoreNetplayContext* ctx, int jobType, int frames, const uint16_t* k0, const uint16_t* k1) {
+static void _startShadowJob(struct mCoreNetplayContext* ctx, int jobType, int frames, const uint16_t keys[][mCORE_NETPLAY_MAX_PLAYERS]) {
 	ctx->raJobType = jobType;
 	ctx->raJobFrames = frames;
 	for (int i = 0; i < frames; ++i) {
-		ctx->raJobK0[i] = k0[i];
-		ctx->raJobK1[i] = k1[i];
+		memcpy(ctx->raJobKeys[i], keys[i], sizeof(ctx->raJobKeys[i]));
 	}
 #ifndef DISABLE_THREADING
 	if (ctx->raOnThread) {
@@ -1633,23 +2441,27 @@ static bool _finishShadowJob(struct mCoreNetplayContext* ctx) {
 	return ctx->raJobOk;
 }
 
-bool mCoreNetplayAttachRunAhead(struct mCoreNetplayContext* ctx, struct mCore* raLocalCore, struct mCore* raRemoteCore, bool onThread) {
-	if (!ctx || !ctx->connected || !ctx->dual.initialized || ctx->config.runAheadFrames <= 0 ||
-	    !ctx->runAheadBaseSnap || !raLocalCore || !raRemoteCore || ctx->raInitialized) {
+bool mCoreNetplayAttachRunAheadMulti(struct mCoreNetplayContext* ctx, struct mCore* const* raCores, bool onThread) {
+	if (!ctx || !ctx->connected || !ctx->multi.initialized || ctx->config.runAheadFrames <= 0 ||
+	    !ctx->runAheadBaseSnap || !raCores || ctx->raInitialized) {
+		return false;
+	}
+	int n = ctx->multi.numPlayers;
+	for (int i = 0; i < n; ++i) {
+		if (!raCores[i]) {
+			return false;
+		}
+	}
+
+	if (!mCoreMultiGBAInitEx(&ctx->raMulti, raCores, n, ctx->multi.localPlayer, ctx->multi.sessionRtcEpoch, false)) {
 		return false;
 	}
 
-	struct mCore* raCore0 = (ctx->config.role == mNETPLAY_ROLE_HOST) ? raLocalCore : raRemoteCore;
-	struct mCore* raCore1 = (ctx->config.role == mNETPLAY_ROLE_HOST) ? raRemoteCore : raLocalCore;
-	if (!mCoreDualGBAInitEx(&ctx->raDual, raCore0, raCore1, ctx->dual.localPlayer, ctx->dual.sessionRtcEpoch, false)) {
-		return false;
-	}
-
-	for (int i = 0; i < 2; ++i) {
-		struct GBA* authGba = ctx->dual.cores[i]->board;
-		struct GBA* raGba = ctx->raDual.cores[i]->board;
+	for (int i = 0; i < n; ++i) {
+		struct GBA* authGba = ctx->multi.cores[i]->board;
+		struct GBA* raGba = ctx->raMulti.cores[i]->board;
 		void* cloned = NULL;
-		size_t saveSize = ctx->dual.cores[i]->savedataClone(ctx->dual.cores[i], &cloned);
+		size_t saveSize = ctx->multi.cores[i]->savedataClone(ctx->multi.cores[i], &cloned);
 		if (saveSize > mCORE_NETPLAY_MAX_SAVE_SIZE) {
 			saveSize = mCORE_NETPLAY_MAX_SAVE_SIZE;
 		}
@@ -1682,9 +2494,9 @@ bool mCoreNetplayAttachRunAhead(struct mCoreNetplayContext* ctx, struct mCore* r
 			raGba->memory.hw.rtc.useUtc = true;
 		}
 
-		_forceDeterministicCoreConfig(ctx->raDual.cores[i], &ctx->raDual.rtcSources[i]);
-		ctx->raDual.cores[i]->setSync(ctx->raDual.cores[i], NULL);
-		_setCoreSuppression(ctx->raDual.cores[i], true, true, true);
+		_forceDeterministicCoreConfig(ctx->raMulti.cores[i], &ctx->raMulti.rtcSources[i]);
+		ctx->raMulti.cores[i]->setSync(ctx->raMulti.cores[i], NULL);
+		_setCoreSuppression(ctx->raMulti.cores[i], true, true, true);
 	}
 
 	ctx->raOnThread = false;
@@ -1715,8 +2527,69 @@ bool mCoreNetplayAttachRunAhead(struct mCoreNetplayContext* ctx, struct mCore* r
 	return true;
 }
 
+bool mCoreNetplayAttachRunAhead(struct mCoreNetplayContext* ctx, struct mCore* raLocalCore, struct mCore* raRemoteCore, bool onThread) {
+	if (!ctx || !raLocalCore || !raRemoteCore) {
+		return false;
+	}
+	struct mCore* raCores[2];
+	if (ctx->config.role == mNETPLAY_ROLE_HOST) {
+		raCores[0] = raLocalCore;
+		raCores[1] = raRemoteCore;
+	} else {
+		raCores[0] = raRemoteCore;
+		raCores[1] = raLocalCore;
+	}
+	return mCoreNetplayAttachRunAheadMulti(ctx, raCores, onThread);
+}
+
+static bool _checkPeerTimeouts(struct mCoreNetplayContext* ctx, uint64_t nowMs) {
+	if (ctx->config.role == mNETPLAY_ROLE_HOST) {
+		for (int s = 1; s < ctx->numPlayers; ++s) {
+			if (nowMs - ctx->peers[s].lastRecvMs > 10000) {
+				ctx->disconnected = true;
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Player %d (slot %d) timed out", s + 1, s);
+				mLOG(STATUS, ERROR, "Netplay disconnected: %s", ctx->errorMessage);
+				_broadcastBye(ctx, s, (uint8_t) s, 1);
+				return false;
+			}
+		}
+	} else {
+		if (nowMs - ctx->lastPacketRecvMs > 10000) {
+			ctx->disconnected = true;
+			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Host (Player 1) timed out");
+			mLOG(STATUS, ERROR, "Netplay disconnected: %s", ctx->errorMessage);
+			return false;
+		}
+	}
+	return true;
+}
+
+static int64_t _minConfirmedRemoteFrame(const struct mCoreNetplayContext* ctx) {
+	int64_t minConf = INT64_MAX;
+	for (int s = 0; s < ctx->numPlayers; ++s) {
+		if (s == ctx->localPlayer) {
+			continue;
+		}
+		int64_t c = (ctx->confirmedRemoteFrame[s] == UINT32_MAX) ? -1LL : (int64_t) ctx->confirmedRemoteFrame[s];
+		if (c < minConf) {
+			minConf = c;
+		}
+	}
+	return minConf;
+}
+
+static void _assembleFrameKeys(struct mCoreNetplayContext* ctx, uint32_t frame, uint16_t lk, uint16_t outKeys[mCORE_NETPLAY_MAX_PLAYERS]) {
+	for (int s = 0; s < ctx->numPlayers; ++s) {
+		if (s == ctx->localPlayer) {
+			outKeys[s] = lk;
+		} else {
+			outKeys[s] = _selectRemoteKeysForFrame(ctx, s, frame);
+		}
+	}
+}
+
 bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, const volatile bool* abortFlag) {
-	if (!ctx || !ctx->connected || ctx->disconnected || !ctx->dual.initialized) {
+	if (!ctx || !ctx->connected || ctx->disconnected || !ctx->multi.initialized) {
 		return false;
 	}
 
@@ -1727,8 +2600,8 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 		return false;
 	}
 
-	// Schedule local input at frame + inputDelay
-	uint32_t curFrame = ctx->dual.frame;
+	int n = ctx->numPlayers;
+	uint32_t curFrame = ctx->multi.frame;
 	uint32_t schedFrame = curFrame + (uint32_t) ctx->config.inputDelay;
 	struct mCoreNetplayInputSlot* lslot = &ctx->localInputs[schedFrame % mCORE_NETPLAY_INPUT_RING];
 	if (!lslot->valid || lslot->frameTag != schedFrame) {
@@ -1738,36 +2611,51 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 	}
 	uint64_t nowMs = _nowMs();
 	if (schedFrame != ctx->lastSentSchedFrame || (nowMs - ctx->lastInputSendMs >= 16)) {
-		_sendInputPacket(ctx, schedFrame);
+		if (ctx->config.role == mNETPLAY_ROLE_HOST) {
+			_sendHostRelayPacket(ctx, -1, schedFrame);
+		} else {
+			_sendClientInputPacket(ctx, schedFrame);
+		}
 		ctx->lastSentSchedFrame = schedFrame;
 		ctx->lastInputSendMs = nowMs;
 	}
 
-	// Enforce maxRollback cap against confirmed remote frame
-	int64_t confRemote = (ctx->confirmedRemoteFrame == UINT32_MAX) ? -1LL : (int64_t) ctx->confirmedRemoteFrame;
-	if ((int64_t) curFrame - confRemote > (int64_t) ctx->config.maxRollback) {
+	// Enforce maxRollback cap against earliest confirmed remote slot
+	int64_t minConf = _minConfirmedRemoteFrame(ctx);
+	if ((int64_t) curFrame - minConf > (int64_t) ctx->config.maxRollback) {
 		++ctx->stallsCount;
 		Socket reads[2] = { ctx->sock, INVALID_SOCKET };
 		SocketPoll(1, reads, NULL, NULL, 2);
 		_drainPackets(ctx);
-		if (abortFlag && *abortFlag) {
+		if (ctx->disconnected || (abortFlag && *abortFlag)) {
 			return false;
 		}
-		if (_nowMs() - ctx->lastPacketRecvMs > 10000) {
-			ctx->disconnected = true;
-			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Remote peer timed out");
-			mLOG(STATUS, ERROR, "Netplay disconnected: %s", ctx->errorMessage);
+		if (!_checkPeerTimeouts(ctx, _nowMs())) {
 			return false;
 		}
-		confRemote = (ctx->confirmedRemoteFrame == UINT32_MAX) ? -1LL : (int64_t) ctx->confirmedRemoteFrame;
-		if ((int64_t) curFrame - confRemote > (int64_t) ctx->config.maxRollback) {
+		minConf = _minConfirmedRemoteFrame(ctx);
+		if ((int64_t) curFrame - minConf > (int64_t) ctx->config.maxRollback) {
 			return false;
 		}
 	}
 
-	// Frame-advantage time sync: gently pace if running noticeably ahead of peer
-	if (ctx->haveRemotePacket) {
-		int64_t advantage = (int64_t) curFrame - (int64_t) ctx->remoteLatestFrame;
+	// Frame-advantage time sync: gently pace if running ahead of slowest peer
+	bool allHavePacket = true;
+	uint32_t minLatest = UINT32_MAX;
+	for (int s = 0; s < n; ++s) {
+		if (s == ctx->localPlayer) {
+			continue;
+		}
+		if (!ctx->haveRemotePacket[s]) {
+			allHavePacket = false;
+			break;
+		}
+		if (ctx->remoteLatestFrame[s] < minLatest) {
+			minLatest = ctx->remoteLatestFrame[s];
+		}
+	}
+	if (allHavePacket) {
+		int64_t advantage = (int64_t) curFrame - (int64_t) minLatest;
 		if (advantage >= 2) {
 			Socket reads[2] = { ctx->sock, INVALID_SOCKET };
 			SocketPoll(1, reads, NULL, NULL, 2);
@@ -1778,26 +2666,40 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 		}
 	}
 
-	// Scan for mispredictions starting at verifiedFrame
+	// Scan for mispredictions starting at verifiedFrame across all remote slots
 	uint32_t mispredictFrame = UINT32_MAX;
-	uint32_t scanLimit = curFrame;
 	uint32_t newVerified = ctx->verifiedFrame;
-	for (uint32_t f = ctx->verifiedFrame; f < scanLimit; ++f) {
-		const struct mCoreNetplayRemoteSlot* rslot = &ctx->remoteInputs[f % mCORE_NETPLAY_INPUT_RING];
-		if (!rslot->confirmed || rslot->frameTag != f) {
+	bool allConfirmedSoFar = true;
+	for (uint32_t f = ctx->verifiedFrame; f < curFrame; ++f) {
+		bool frameAllConfirmed = true;
+		for (int s = 0; s < n; ++s) {
+			if (s == ctx->localPlayer) {
+				continue;
+			}
+			const struct mCoreNetplayRemoteSlot* rslot = &ctx->remoteInputs[s][f % mCORE_NETPLAY_INPUT_RING];
+			if (!rslot->confirmed || rslot->frameTag != f) {
+				frameAllConfirmed = false;
+				continue;
+			}
+			if (!rslot->usedValid || rslot->usedKeys != rslot->actualKeys) {
+				mispredictFrame = f;
+				break;
+			}
+		}
+		if (mispredictFrame != UINT32_MAX) {
 			break;
 		}
-		if (!rslot->usedValid || rslot->usedKeys != rslot->actualKeys) {
-			mispredictFrame = f;
-			break;
+		if (allConfirmedSoFar && frameAllConfirmed) {
+			newVerified = f + 1;
+		} else {
+			allConfirmedSoFar = false;
 		}
-		newVerified = f + 1;
 	}
 	ctx->verifiedFrame = newVerified;
 
 	bool didRollback = (mispredictFrame != UINT32_MAX);
 	if (didRollback) {
-		if (!mCoreDualGBARestoreSnapshot(&ctx->dual, mispredictFrame)) {
+		if (!mCoreMultiGBARestoreSnapshot(&ctx->multi, mispredictFrame)) {
 			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Rollback failed to restore snapshot for frame %u (cur=%u)", mispredictFrame, curFrame);
 			mLOG(STATUS, ERROR, "Netplay disconnected: %s", ctx->errorMessage);
 			ctx->disconnected = true;
@@ -1806,88 +2708,108 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 		++ctx->rollbackCount;
 		ctx->rollbackFramesTotal += (curFrame - mispredictFrame);
 
+		uint32_t oldVerified = ctx->verifiedFrame;
 		uint32_t advVerified = mispredictFrame;
-		bool stillConfirmed = true;
+		bool stillConfirmed = (mispredictFrame == oldVerified);
 		for (uint32_t f = mispredictFrame; f < curFrame; ++f) {
 			const struct mCoreNetplayInputSlot* ls = &ctx->localInputs[f % mCORE_NETPLAY_INPUT_RING];
 			uint16_t lk = (ls->valid && ls->frameTag == f) ? ls->keys : 0;
-			uint16_t rk = _selectRemoteKeysForFrame(ctx, f);
-			uint16_t k0 = (ctx->dual.localPlayer == 0) ? lk : rk;
-			uint16_t k1 = (ctx->dual.localPlayer == 0) ? rk : lk;
+			uint16_t stepKeys[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+			_assembleFrameKeys(ctx, f, lk, stepKeys);
 
-			mCoreDualGBASaveSnapshot(&ctx->dual, f);
-			mCoreDualGBAStepFrame(&ctx->dual, k0, k1, true, true, NULL);
+			mCoreMultiGBASaveSnapshot(&ctx->multi, f);
+			mCoreMultiGBAStepFrame(&ctx->multi, stepKeys, true, true, NULL);
 
-			const struct mCoreNetplayRemoteSlot* rs = &ctx->remoteInputs[f % mCORE_NETPLAY_INPUT_RING];
-			if (stillConfirmed && rs->confirmed && rs->frameTag == f) {
-				advVerified = f + 1;
-			} else {
-				stillConfirmed = false;
+			if (stillConfirmed) {
+				bool frameAllConf = true;
+				for (int s = 0; s < n; ++s) {
+					if (s == ctx->localPlayer) {
+						continue;
+					}
+					const struct mCoreNetplayRemoteSlot* rs = &ctx->remoteInputs[s][f % mCORE_NETPLAY_INPUT_RING];
+					if (!rs->confirmed || rs->frameTag != f) {
+						frameAllConf = false;
+						break;
+					}
+				}
+				if (frameAllConf) {
+					advVerified = f + 1;
+				} else {
+					stillConfirmed = false;
+				}
 			}
 		}
-		ctx->verifiedFrame = advVerified;
+		ctx->verifiedFrame = (mispredictFrame == oldVerified) ? advVerified : oldVerified;
 		_drainPackets(ctx);
 		if (ctx->disconnected) {
 			return false;
 		}
 	}
 
-	// Step current frame with visible core rendering + audio enabled
+	// Step current frame
 	const struct mCoreNetplayInputSlot* curLSlot = &ctx->localInputs[curFrame % mCORE_NETPLAY_INPUT_RING];
-	uint16_t lk = (curLSlot->valid && curLSlot->frameTag == curFrame) ? curLSlot->keys : liveKeys;
-	uint16_t rk = _selectRemoteKeysForFrame(ctx, curFrame);
-	uint16_t k0 = (ctx->dual.localPlayer == 0) ? lk : rk;
-	uint16_t k1 = (ctx->dual.localPlayer == 0) ? rk : lk;
+	uint16_t curLk = (curLSlot->valid && curLSlot->frameTag == curFrame) ? curLSlot->keys : liveKeys;
+	uint16_t curKeys[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+	_assembleFrameKeys(ctx, curFrame, curLk, curKeys);
 
-	mCoreDualGBASaveSnapshot(&ctx->dual, curFrame);
+	mCoreMultiGBASaveSnapshot(&ctx->multi, curFrame);
 
-	// Emit periodic deterministic checksum once a checksum boundary snapshot is saved and verified
+	_advanceVerifiedInputHash(ctx, ctx->verifiedFrame);
+
 	while (ctx->verifiedFrame >= ctx->nextChecksumFrame && ctx->nextChecksumFrame <= curFrame) {
 		uint32_t cf = ctx->nextChecksumFrame;
-		const struct mCoreDualGBASnapshot* snap = &ctx->dual.snapshots[cf % mCORE_NETPLAY_RING_SIZE];
+		const struct mCoreMultiGBASnapshot* snap = &ctx->multi.snapshots[cf % mCORE_NETPLAY_RING_SIZE];
 		if (!snap->valid || snap->frame != cf) {
 			break;
 		}
-		uint32_t crc = mCoreDualGBASnapshotChecksum(snap);
+		uint32_t crc = mCoreMultiGBASnapshotChecksum(snap);
 		_recordLocalChecksum(ctx, cf, crc);
 		ctx->nextChecksumFrame += mCORE_NETPLAY_CHECKSUM_INTERVAL;
 	}
 
 	if (ctx->config.runAheadFrames > 0 && ctx->runAheadBaseSnap && ctx->raInitialized) {
 		int raFrames = ctx->config.runAheadFrames;
-		uint16_t futureK0[mCORE_NETPLAY_MAX_RUN_AHEAD];
-		uint16_t futureK1[mCORE_NETPLAY_MAX_RUN_AHEAD];
+		uint16_t futureKeys[mCORE_NETPLAY_MAX_RUN_AHEAD][mCORE_NETPLAY_MAX_PLAYERS] = {{0}};
 		for (int r = 1; r <= raFrames; ++r) {
 			uint32_t rf = curFrame + (uint32_t) r;
 			const struct mCoreNetplayInputSlot* rls = &ctx->localInputs[rf % mCORE_NETPLAY_INPUT_RING];
 			uint16_t rlk = (rls->valid && rls->frameTag == rf) ? rls->keys : liveKeys;
-			const struct mCoreNetplayRemoteSlot* rrs = &ctx->remoteInputs[rf % mCORE_NETPLAY_INPUT_RING];
-			uint16_t rrk = (rrs->confirmed && rrs->frameTag == rf) ? rrs->actualKeys : ctx->lastConfirmedRemoteKeys;
-			futureK0[r - 1] = (ctx->dual.localPlayer == 0) ? rlk : rrk;
-			futureK1[r - 1] = (ctx->dual.localPlayer == 0) ? rrk : rlk;
+			for (int s = 0; s < n; ++s) {
+				if (s == ctx->localPlayer) {
+					futureKeys[r - 1][s] = rlk;
+				} else {
+					const struct mCoreNetplayRemoteSlot* rrs = &ctx->remoteInputs[s][rf % mCORE_NETPLAY_INPUT_RING];
+					futureKeys[r - 1][s] = (rrs->confirmed && rrs->frameTag == rf) ? rrs->actualKeys : ctx->lastConfirmedRemoteKeys[s];
+				}
+			}
 		}
 
 		bool canFastPath = ctx->raSynced && !didRollback &&
-		    ctx->raDual.frame == curFrame + (uint32_t) raFrames &&
-		    k0 == ctx->raPredK0[0] && k1 == ctx->raPredK1[0];
-		for (int j = 0; canFastPath && j < raFrames - 1; ++j) {
-			if (futureK0[j] != ctx->raPredK0[j + 1] || futureK1[j] != ctx->raPredK1[j + 1]) {
+		    ctx->raMulti.frame == curFrame + (uint32_t) raFrames;
+		for (int s = 0; canFastPath && s < n; ++s) {
+			if (curKeys[s] != ctx->raPredKeys[0][s]) {
 				canFastPath = false;
+			}
+		}
+		for (int j = 0; canFastPath && j < raFrames - 1; ++j) {
+			for (int s = 0; s < n; ++s) {
+				if (futureKeys[j][s] != ctx->raPredKeys[j + 1][s]) {
+					canFastPath = false;
+					break;
+				}
 			}
 		}
 
 		if (canFastPath) {
-			_startShadowJob(ctx, mNETPLAY_RA_JOB_STEP_ONE, 1, &futureK0[raFrames - 1], &futureK1[raFrames - 1]);
-			mCoreDualGBAStepFrame(&ctx->dual, k0, k1, true, false, NULL);
+			_startShadowJob(ctx, mNETPLAY_RA_JOB_STEP_ONE, 1, &futureKeys[raFrames - 1]);
+			mCoreMultiGBAStepFrame(&ctx->multi, curKeys, true, false, NULL);
 			bool shadowOk = _finishShadowJob(ctx);
 			_drainPackets(ctx);
 			if (shadowOk) {
 				for (int j = 0; j < raFrames - 1; ++j) {
-					ctx->raPredK0[j] = ctx->raPredK0[j + 1];
-					ctx->raPredK1[j] = ctx->raPredK1[j + 1];
+					memcpy(ctx->raPredKeys[j], ctx->raPredKeys[j + 1], sizeof(ctx->raPredKeys[j]));
 				}
-				ctx->raPredK0[raFrames - 1] = futureK0[raFrames - 1];
-				ctx->raPredK1[raFrames - 1] = futureK1[raFrames - 1];
+				memcpy(ctx->raPredKeys[raFrames - 1], futureKeys[raFrames - 1], sizeof(ctx->raPredKeys[raFrames - 1]));
 				++ctx->raFastPathCount;
 				if (sync) {
 					mCoreSyncPostFrame(sync);
@@ -1896,17 +2818,16 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 				ctx->raSynced = false;
 			}
 		} else {
-			mCoreDualGBAStepFrame(&ctx->dual, k0, k1, true, false, NULL);
+			mCoreMultiGBAStepFrame(&ctx->multi, curKeys, true, false, NULL);
 			_drainPackets(ctx);
-			uint32_t authFrame = ctx->dual.frame;
-			mCoreDualGBASaveSnapshotTo(&ctx->dual, authFrame, ctx->runAheadBaseSnap);
-			_startShadowJob(ctx, mNETPLAY_RA_JOB_RESYNC, raFrames, futureK0, futureK1);
+			uint32_t authFrame = ctx->multi.frame;
+			mCoreMultiGBASaveSnapshotTo(&ctx->multi, authFrame, ctx->runAheadBaseSnap);
+			_startShadowJob(ctx, mNETPLAY_RA_JOB_RESYNC, raFrames, futureKeys);
 			bool shadowOk = _finishShadowJob(ctx);
 			_drainPackets(ctx);
 			if (shadowOk) {
 				for (int j = 0; j < raFrames; ++j) {
-					ctx->raPredK0[j] = futureK0[j];
-					ctx->raPredK1[j] = futureK1[j];
+					memcpy(ctx->raPredKeys[j], futureKeys[j], sizeof(ctx->raPredKeys[j]));
 				}
 				ctx->raSynced = true;
 				++ctx->raResyncCount;
@@ -1918,22 +2839,27 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 			}
 		}
 	} else if (ctx->config.runAheadFrames > 0 && ctx->runAheadBaseSnap) {
-		mCoreDualGBAStepFrame(&ctx->dual, k0, k1, true, false, NULL);
+		mCoreMultiGBAStepFrame(&ctx->multi, curKeys, true, false, NULL);
 		_drainPackets(ctx);
-		uint32_t authFrame = ctx->dual.frame;
-		mCoreDualGBASaveSnapshotTo(&ctx->dual, authFrame, ctx->runAheadBaseSnap);
+		uint32_t authFrame = ctx->multi.frame;
+		mCoreMultiGBASaveSnapshotTo(&ctx->multi, authFrame, ctx->runAheadBaseSnap);
 		for (int r = 1; r <= ctx->config.runAheadFrames; ++r) {
 			uint32_t rf = curFrame + (uint32_t) r;
 			const struct mCoreNetplayInputSlot* rls = &ctx->localInputs[rf % mCORE_NETPLAY_INPUT_RING];
 			uint16_t rlk = (rls->valid && rls->frameTag == rf) ? rls->keys : liveKeys;
-			const struct mCoreNetplayRemoteSlot* rrs = &ctx->remoteInputs[rf % mCORE_NETPLAY_INPUT_RING];
-			uint16_t rrk = (rrs->confirmed && rrs->frameTag == rf) ? rrs->actualKeys : ctx->lastConfirmedRemoteKeys;
-			uint16_t rk0 = (ctx->dual.localPlayer == 0) ? rlk : rrk;
-			uint16_t rk1 = (ctx->dual.localPlayer == 0) ? rrk : rlk;
+			uint16_t rk[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+			for (int s = 0; s < n; ++s) {
+				if (s == ctx->localPlayer) {
+					rk[s] = rlk;
+				} else {
+					const struct mCoreNetplayRemoteSlot* rrs = &ctx->remoteInputs[s][rf % mCORE_NETPLAY_INPUT_RING];
+					rk[s] = (rrs->confirmed && rrs->frameTag == rf) ? rrs->actualKeys : ctx->lastConfirmedRemoteKeys[s];
+				}
+			}
 			bool isFinal = (r == ctx->config.runAheadFrames);
-			mCoreDualGBAStepFrame(&ctx->dual, rk0, rk1, !isFinal, true, NULL);
+			mCoreMultiGBAStepFrame(&ctx->multi, rk, !isFinal, true, NULL);
 		}
-		if (!mCoreDualGBARestoreSnapshotFrom(&ctx->dual, ctx->runAheadBaseSnap)) {
+		if (!mCoreMultiGBARestoreSnapshotFrom(&ctx->multi, ctx->runAheadBaseSnap)) {
 			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Run-ahead failed to restore snapshot at frame %u", authFrame);
 			mLOG(STATUS, ERROR, "Netplay disconnected: %s", ctx->errorMessage);
 			ctx->disconnected = true;
@@ -1944,7 +2870,7 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 			mCoreSyncPostFrame(sync);
 		}
 	} else {
-		mCoreDualGBAStepFrame(&ctx->dual, k0, k1, false, false, sync);
+		mCoreMultiGBAStepFrame(&ctx->multi, curKeys, false, false, sync);
 	}
 	return true;
 }
@@ -1968,34 +2894,41 @@ void mCoreNetplayDeinit(struct mCoreNetplayContext* ctx) {
 			ctx->raOnThread = false;
 		}
 #endif
-		mCoreDualGBADeinit(&ctx->raDual);
+		mCoreMultiGBADeinit(&ctx->raMulti);
 		ctx->raInitialized = false;
 		ctx->raSynced = false;
 	}
 	if (ctx->runAheadBaseSnap) {
-		mappedMemoryFree(ctx->runAheadBaseSnap, sizeof(struct mCoreDualGBASnapshot));
+		mappedMemoryFree(ctx->runAheadBaseSnap, sizeof(struct mCoreMultiGBASnapshot));
 		ctx->runAheadBaseSnap = NULL;
 	}
-	if (ctx->localSaveMasked && ctx->dual.initialized && ctx->dual.cores[ctx->dual.localPlayer]) {
-		struct GBA* localGba = ctx->dual.cores[ctx->dual.localPlayer]->board;
-		if (localGba && localGba->memory.savedata.realVf) {
-			localGba->memory.savedata.maskWriteback = (ctx->desyncCount == 0);
-			GBASavedataUnmask(&localGba->memory.savedata);
+	if (ctx->connected && !ctx->disconnected && !SOCKET_FAILED(ctx->sock)) {
+		if (ctx->config.role == mNETPLAY_ROLE_HOST) {
+			_broadcastBye(ctx, -1, 0, 0);
+		} else if (ctx->peers[0].connected) {
+			_sendByeTo(ctx, &ctx->peers[0].addr, ctx->peers[0].port, (uint8_t) ctx->localPlayer, 0);
+		}
+	}
+	if (ctx->localSaveMasked && ctx->multi.initialized) {
+		struct mCore* localCore = ctx->multi.cores[ctx->multi.localPlayer];
+		if (localCore) {
+			struct GBA* localGba = localCore->board;
+			if (localGba) {
+				localGba->memory.savedata.maskWriteback = false;
+				GBASavedataUnmask(&localGba->memory.savedata);
+			}
 		}
 		ctx->localSaveMasked = false;
 	}
+	if (ctx->multi.initialized) {
+		mCoreMultiGBADeinit(&ctx->multi);
+	}
 	if (ctx->socketOwned && !SOCKET_FAILED(ctx->sock)) {
-		if (ctx->connected && !ctx->disconnected) {
-			uint8_t bye[NP_BYE_SIZE];
-			_writeHeader(bye, NP_PKT_BYE, 0, ctx->sessionId);
-			SocketSendTo(ctx->sock, bye, sizeof(bye), &ctx->peerAddr, ctx->peerPort);
-		}
 		SocketClose(ctx->sock);
 		ctx->sock = INVALID_SOCKET;
 		ctx->socketOwned = false;
 		SocketSubsystemDeinit();
 	}
-	mCoreDualGBADeinit(&ctx->dual);
 	if (ctx->inputMutexInit) {
 		MutexDeinit(&ctx->inputMutex);
 		ctx->inputMutexInit = false;

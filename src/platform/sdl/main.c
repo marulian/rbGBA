@@ -250,6 +250,7 @@ static struct mCore* _createNetplayAuxCore(struct mSDLRenderer* renderer, const 
 	mCoreConfigSetOverrideIntValue(&core->config, "vbaBugCompat", 1);
 	mCoreConfigSetOverrideIntValue(&core->config, "frameskip", 0);
 	mCoreConfigSetOverrideValue(&core->config, "idleOptimization", "ignore");
+	mCoreLoadConfig(core);
 	if (!mCoreLoadFile(core, romPath)) {
 		mCoreConfigDeinit(&core->config);
 		core->deinit(core);
@@ -314,9 +315,10 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 	thread.logger.logger = &_logger.d;
 
 	struct mCore* secondary = NULL;
-	struct mCore* netplayRemoteCore = NULL;
-	struct mCore* raLocalCore = NULL;
-	struct mCore* raRemoteCore = NULL;
+	struct mCore* auxCores[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+	struct mCore* raCores[mCORE_NETPLAY_MAX_PLAYERS] = {0};
+	char* slotRomBuf = NULL;
+	const char* slotRomPaths[mCORE_NETPLAY_MAX_PLAYERS] = {0};
 	struct mCoreNetplayContext netplayCtx;
 	bool netplayInitialized = false;
 	bool netplayConnected = false;
@@ -354,43 +356,144 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 		if (args->netplayMaxRollback >= 1) {
 			npCfg.maxRollback = args->netplayMaxRollback;
 		}
+		if (args->netplayPlayers > 0) {
+			npCfg.numPlayers = args->netplayPlayers;
+		}
+		if (args->netplaySlot >= 1) {
+			npCfg.requestedSlot = args->netplaySlot;
+		}
+		if (npCfg.role == mNETPLAY_ROLE_HOST && npCfg.numPlayers > 2) {
+			npCfg.timeoutMs = 60000;
+		}
 		npCfg.runAheadFrames = renderer->netplayRunAheadFrames;
 
-		const char* remoteRomPath = args->remoteRom ? args->remoteRom : args->fname;
-		netplayRemoteCore = _createNetplayAuxCore(renderer, remoteRomPath);
-		if (!netplayRemoteCore) {
-			printf("Could not load remote ROM '%s' for netplay.\n", remoteRomPath);
-			renderer->core->unloadROM(renderer->core);
-			return 1;
+		if (args->slotRoms) {
+			slotRomBuf = strdup(args->slotRoms);
+			if (slotRomBuf) {
+				char* tok = slotRomBuf;
+				for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS && tok && *tok; ++s) {
+					char* comma = strchr(tok, ',');
+					if (comma) {
+						*comma = '\0';
+						slotRomPaths[s] = tok;
+						tok = comma + 1;
+					} else {
+						slotRomPaths[s] = tok;
+						tok = NULL;
+					}
+				}
+			}
+		}
+		for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
+			if (!slotRomPaths[s]) {
+				if (s == 1 && args->remoteRom) {
+					slotRomPaths[s] = args->remoteRom;
+				} else {
+					slotRomPaths[s] = args->fname;
+				}
+			}
 		}
 
 		if (!mCoreNetplayInit(&netplayCtx, &npCfg)) {
 			printf("Netplay init failed: %s\n", netplayCtx.errorMessage);
-			_destroyNetplayAuxCore(&netplayRemoteCore);
+			free(slotRomBuf);
 			renderer->core->unloadROM(renderer->core);
 			return 1;
 		}
 		netplayInitialized = true;
 
-		printf("%s netplay on UDP port %d (delay=%d, maxRollback=%d, runAhead=%d)...\n",
-		       npCfg.role == mNETPLAY_ROLE_HOST ? "Hosting" : "Joining",
-		       npCfg.role == mNETPLAY_ROLE_HOST ? npCfg.hostPort : npCfg.joinPort,
-		       npCfg.inputDelay, npCfg.maxRollback, npCfg.runAheadFrames);
 		volatile bool abortHandshake = false;
-		if (!mCoreNetplayHandshake(&netplayCtx, renderer->core, netplayRemoteCore, &abortHandshake)) {
-			printf("Netplay handshake failed: %s\n", netplayCtx.errorMessage);
-			mCoreNetplayDeinit(&netplayCtx);
-			_destroyNetplayAuxCore(&netplayRemoteCore);
-			renderer->core->unloadROM(renderer->core);
-			return 1;
+		if (npCfg.role == mNETPLAY_ROLE_HOST) {
+			auxCores[0] = renderer->core;
+			for (int s = 1; s < netplayCtx.config.numPlayers; ++s) {
+				auxCores[s] = _createNetplayAuxCore(renderer, slotRomPaths[s]);
+				if (!auxCores[s]) {
+					printf("Could not load slot %d ROM '%s' for netplay.\n", s, slotRomPaths[s]);
+					for (int k = 1; k < s; ++k) {
+						_destroyNetplayAuxCore(&auxCores[k]);
+					}
+					mCoreNetplayDeinit(&netplayCtx);
+					free(slotRomBuf);
+					renderer->core->unloadROM(renderer->core);
+					return 1;
+				}
+			}
+			printf("Hosting %dP netplay on UDP port %d (delay=%d, maxRollback=%d, runAhead=%d)...\n",
+			       netplayCtx.config.numPlayers, npCfg.hostPort, npCfg.inputDelay, npCfg.maxRollback, npCfg.runAheadFrames);
+			if (!mCoreNetplayHandshakeLobby(&netplayCtx, renderer->core, auxCores, NULL, &abortHandshake) ||
+			    !mCoreNetplayHandshakeSync(&netplayCtx, auxCores, &abortHandshake)) {
+				printf("Netplay handshake failed: %s\n", netplayCtx.errorMessage);
+				mCoreNetplayDeinit(&netplayCtx);
+				for (int s = 1; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
+					_destroyNetplayAuxCore(&auxCores[s]);
+				}
+				free(slotRomBuf);
+				renderer->core->unloadROM(renderer->core);
+				return 1;
+			}
+		} else {
+			printf("Joining netplay at %s:%d (runAhead=%d)...\n",
+			       npCfg.joinHost, npCfg.joinPort, npCfg.runAheadFrames);
+			if (!mCoreNetplayHandshakeLobby(&netplayCtx, renderer->core, NULL, NULL, &abortHandshake)) {
+				printf("Netplay handshake failed: %s\n", netplayCtx.errorMessage);
+				mCoreNetplayDeinit(&netplayCtx);
+				free(slotRomBuf);
+				renderer->core->unloadROM(renderer->core);
+				return 1;
+			}
+			for (int s = 0; s < netplayCtx.numPlayers; ++s) {
+				if (s == netplayCtx.localPlayer) {
+					auxCores[s] = renderer->core;
+				} else {
+					const char* path = (s == 0 && !args->slotRoms && args->remoteRom) ? args->remoteRom : slotRomPaths[s];
+					auxCores[s] = _createNetplayAuxCore(renderer, path);
+					if (!auxCores[s]) {
+						printf("Could not load slot %d ROM '%s' for netplay.\n", s, path);
+						for (int k = 0; k < netplayCtx.numPlayers; ++k) {
+							if (k != netplayCtx.localPlayer) {
+								_destroyNetplayAuxCore(&auxCores[k]);
+							}
+						}
+						mCoreNetplayDeinit(&netplayCtx);
+						free(slotRomBuf);
+						renderer->core->unloadROM(renderer->core);
+						return 1;
+					}
+				}
+			}
+			printf("Joined %dP netplay as Player %d (slot %d), syncing...\n",
+			       netplayCtx.numPlayers, netplayCtx.localPlayer + 1, netplayCtx.localPlayer);
+			if (!mCoreNetplayHandshakeSync(&netplayCtx, auxCores, &abortHandshake)) {
+				printf("Netplay handshake failed: %s\n", netplayCtx.errorMessage);
+				mCoreNetplayDeinit(&netplayCtx);
+				for (int s = 0; s < netplayCtx.numPlayers; ++s) {
+					if (s != netplayCtx.localPlayer) {
+						_destroyNetplayAuxCore(&auxCores[s]);
+					}
+				}
+				free(slotRomBuf);
+				renderer->core->unloadROM(renderer->core);
+				return 1;
+			}
 		}
+
 		if (npCfg.runAheadFrames > 0) {
-			raLocalCore = _createNetplayAuxCore(renderer, args->fname);
-			raRemoteCore = _createNetplayAuxCore(renderer, remoteRomPath);
-			if (!raLocalCore || !raRemoteCore || !mCoreNetplayAttachRunAhead(&netplayCtx, raLocalCore, raRemoteCore, true)) {
-				printf("Warning: Shadow 4-core netplay run-ahead setup failed; falling back to single-pair run-ahead.\n");
-				_destroyNetplayAuxCore(&raLocalCore);
-				_destroyNetplayAuxCore(&raRemoteCore);
+			bool raOk = true;
+			for (int s = 0; s < netplayCtx.numPlayers; ++s) {
+				const char* path = (s == netplayCtx.localPlayer) ? args->fname
+				    : ((npCfg.role == mNETPLAY_ROLE_CLIENT && s == 0 && !args->slotRoms && args->remoteRom) ? args->remoteRom : slotRomPaths[s]);
+				raCores[s] = _createNetplayAuxCore(renderer, path);
+				if (!raCores[s]) {
+					raOk = false;
+					break;
+				}
+			}
+			if (!raOk || !mCoreNetplayAttachRunAheadMulti(&netplayCtx, raCores, true)) {
+				printf("Warning: Shadow %d-core netplay run-ahead setup failed; falling back to single-group run-ahead.\n",
+				       netplayCtx.numPlayers * 2);
+				for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
+					_destroyNetplayAuxCore(&raCores[s]);
+				}
 			}
 		}
 		netplayConnected = true;
@@ -490,8 +593,10 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 				printf("Netplay disconnected: %s\n", netplayCtx.errorMessage);
 			}
 			if (netplayCtx.raInitialized) {
-				printf("Netplay stats: frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu raFast=%llu raResync=%llu\n",
-				       netplayCtx.dual.frame,
+				printf("Netplay stats: players=%d slot=%d frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu raFast=%llu raResync=%llu\n",
+				       netplayCtx.numPlayers,
+				       netplayCtx.localPlayer,
+				       netplayCtx.multi.frame,
 				       (unsigned long long) netplayCtx.rollbackCount,
 				       (unsigned long long) netplayCtx.rollbackFramesTotal,
 				       (unsigned long long) netplayCtx.desyncCount,
@@ -499,8 +604,10 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 				       (unsigned long long) netplayCtx.raFastPathCount,
 				       (unsigned long long) netplayCtx.raResyncCount);
 			} else {
-				printf("Netplay stats: frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu\n",
-				       netplayCtx.dual.frame,
+				printf("Netplay stats: players=%d slot=%d frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu\n",
+				       netplayCtx.numPlayers,
+				       netplayCtx.localPlayer,
+				       netplayCtx.multi.frame,
 				       (unsigned long long) netplayCtx.rollbackCount,
 				       (unsigned long long) netplayCtx.rollbackFramesTotal,
 				       (unsigned long long) netplayCtx.desyncCount,
@@ -509,9 +616,14 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 		}
 		mCoreNetplayDeinit(&netplayCtx);
 	}
-	_destroyNetplayAuxCore(&raLocalCore);
-	_destroyNetplayAuxCore(&raRemoteCore);
-	_destroyNetplayAuxCore(&netplayRemoteCore);
+	for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
+		_destroyNetplayAuxCore(&raCores[s]);
+		if (auxCores[s] && auxCores[s] != renderer->core) {
+			_destroyNetplayAuxCore(&auxCores[s]);
+		}
+		auxCores[s] = NULL;
+	}
+	free(slotRomBuf);
 	if (secondary) {
 		secondary->unloadROM(secondary);
 		mCoreConfigDeinit(&secondary->config);

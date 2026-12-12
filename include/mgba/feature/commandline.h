@@ -29,6 +29,9 @@ struct mArguments {
 	char* remoteRom;
 	int netplayDelay;
 	int netplayMaxRollback;
+	int netplayPlayers;
+	int netplaySlot;
+	char* slotRoms;
 
 	struct Table configOverrides;
 

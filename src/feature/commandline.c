@@ -50,7 +50,10 @@ static const struct option _options[] = {
 	{ "netplay-join", required_argument, 0, '\0' },
 	{ "netplay-delay", required_argument, 0, '\0' },
 	{ "netplay-max-rollback", required_argument, 0, '\0' },
+	{ "netplay-players", required_argument, 0, '\0' },
+	{ "netplay-slot", required_argument, 0, '\0' },
 	{ "remote-rom", required_argument, 0, '\0' },
+	{ "slot-roms", required_argument, 0, '\0' },
 	{ "run-ahead", required_argument, 0, '\0' },
 	{ "savestate", required_argument, 0, 't' },
 	{ "patch",     required_argument, 0, 'p' },
@@ -105,6 +108,8 @@ bool mArgumentsParse(struct mArguments* args, int argc, char* const* argv, struc
 	args->runAheadFrames = -1;
 	args->netplayDelay = -1;
 	args->netplayMaxRollback = -1;
+	args->netplayPlayers = 0;
+	args->netplaySlot = -1;
 	args->logLevel = INT_MIN;
 	HashTableInit(&args->configOverrides, 0, free);
 	int lastLongOpt;
@@ -149,6 +154,13 @@ bool mArgumentsParse(struct mArguments* args, int argc, char* const* argv, struc
 				args->netplayDelay = atoi(optarg);
 			} else if (strcmp(opt->name, "netplay-max-rollback") == 0) {
 				args->netplayMaxRollback = atoi(optarg);
+			} else if (strcmp(opt->name, "netplay-players") == 0) {
+				args->netplayPlayers = atoi(optarg);
+			} else if (strcmp(opt->name, "netplay-slot") == 0) {
+				args->netplaySlot = atoi(optarg);
+			} else if (strcmp(opt->name, "slot-roms") == 0) {
+				free(args->slotRoms);
+				args->slotRoms = strdup(optarg);
 			} else {
 				for (i = 0; i < nSubparsers; ++i) {
 					if (subparsers[i].parseLong) {
@@ -339,6 +351,9 @@ void mArgumentsDeinit(struct mArguments* args) {
 	free(args->remoteRom);
 	args->remoteRom = 0;
 
+	free(args->slotRoms);
+	args->slotRoms = 0;
+
 	HashTableDeinit(&args->configOverrides);
 }
 
@@ -419,9 +434,12 @@ void usage(const char* arg0, const char* prologue, const char* epilogue, const s
 	     "  -p, --patch FILE           Apply a specified patch file when running\n"
 	     "  -s, --frameskip N          Skip every N frames\n"
 	     "  --run-ahead N              Run ahead by N frames to reduce input latency\n"
-	     "  --netplay-host PORT        Host 2P GBA rollback netplay on UDP PORT\n"
-	     "  --netplay-join HOST:PORT   Join 2P GBA rollback netplay at HOST:PORT\n"
-	     "  --remote-rom FILE          Paired ROM file for remote player slot\n"
+	     "  --netplay-host PORT        Host 2-4P GBA rollback netplay on UDP PORT\n"
+	     "  --netplay-join HOST:PORT   Join 2-4P GBA rollback netplay at HOST:PORT\n"
+	     "  --netplay-players N        Number of players when hosting (2, 3, or 4; default 2)\n"
+	     "  --netplay-slot N           Requested client slot (1..3) for mixed-ROM sessions\n"
+	     "  --remote-rom FILE          Paired ROM file for remote player slot (2P)\n"
+	     "  --slot-roms R0,R1[,R2,R3]  Comma-separated ROM list per slot for 2-4P mixed ROMs\n"
 	     "  --netplay-delay N          Netplay input delay frames (default 1)\n"
 	     "  --netplay-max-rollback N   Max rollback frames (default 6, max 12)\n"
 	     "  --version                  Print version and exit"
