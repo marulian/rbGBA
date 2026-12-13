@@ -1,0 +1,301 @@
+name: Build and Release rbGBA
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - '[0-9]+.[0-9]+*'
+      - 'v[0-9]+.[0-9]+*'
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-windows:
+    name: Windows x64
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup MSVC x64 environment
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path $vswhere)) {
+            throw "vswhere.exe not found at $vswhere"
+          }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) {
+            throw "Visual Studio with x64 C++ tools not found"
+          }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          $envLines = cmd /c "`"$vcvars`" >NUL && set"
+          if ($LASTEXITCODE -ne 0) {
+            throw "vcvars64.bat failed with exit code $LASTEXITCODE"
+          }
+          foreach ($line in $envLines) {
+            if ($line -notmatch '^([^=]+)=(.*)$') { continue }
+            $k = $matches[1]
+            $v = $matches[2]
+            if ([string]::IsNullOrWhiteSpace($k) -or $k.StartsWith('=')) { continue }
+            if ($k -ieq 'PATH') {
+              $v -split ';' | Where-Object { $_ -ne '' } | ForEach-Object {
+                Add-Content -Path $env:GITHUB_PATH -Value $_
+              }
+            } else {
+              Add-Content -Path $env:GITHUB_ENV -Value "$k=$v"
+            }
+          }
+
+      - name: Verify build tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($tool in @('cl.exe', 'ninja.exe', 'cmake.exe', 'dumpbin.exe')) {
+            $cmd = Get-Command $tool -ErrorAction SilentlyContinue
+            if (-not $cmd) { throw "Required tool not found in PATH: $tool" }
+            Write-Host "$tool -> $($cmd.Source)"
+          }
+          if (-not $env:VCToolsRedistDir -or -not (Test-Path $env:VCToolsRedistDir)) {
+            throw "VCToolsRedistDir is not set or missing: '$env:VCToolsRedistDir'"
+          }
+          Write-Host "VCToolsRedistDir -> $env:VCToolsRedistDir"
+
+      - name: Cache Windows dependencies (SDL2 + libepoxy)
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: win-x64-deps-sdl2-2.30.11-epoxy-d1f952c4565c
+
+      - name: Fetch SDL2 and build libepoxy
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Path deps -Force | Out-Null
+
+          $sdlUrl = 'https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-devel-2.30.11-VC.zip'
+          $sdlZip = 'deps/SDL2-devel-2.30.11-VC.zip'
+          $sdlExpectedHash = '6E524B5F0E3ECD9FE3B439336B5E7C3FE597E8823E8E62C8E3074D335E9CA7D9'
+          Invoke-WebRequest -Uri $sdlUrl -OutFile $sdlZip
+          $sdlActualHash = (Get-FileHash -Path $sdlZip -Algorithm SHA256).Hash
+          if ($sdlActualHash -ne $sdlExpectedHash) {
+            throw "SDL2 SHA-256 mismatch: expected $sdlExpectedHash, got $sdlActualHash"
+          }
+          Expand-Archive -Path $sdlZip -DestinationPath deps -Force
+          Remove-Item -Path $sdlZip -Force
+
+          python -m pip install --quiet meson
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install meson" }
+
+          $epoxyCommit = 'd1f952c4565c389d82fd1657153e84e050f35b27'
+          $epoxyUrl = "https://github.com/anholt/libepoxy/archive/$epoxyCommit.zip"
+          $epoxyZip = 'deps/libepoxy.zip'
+          Invoke-WebRequest -Uri $epoxyUrl -OutFile $epoxyZip
+          Expand-Archive -Path $epoxyZip -DestinationPath deps -Force
+          $epoxySrc = (Resolve-Path "deps/libepoxy-$epoxyCommit").Path
+          $epoxyPrefix = "$((Resolve-Path 'deps').Path)/epoxy".Replace('\', '/')
+
+          meson setup deps/epoxy-build $epoxySrc `
+            -Dbuildtype=release `
+            "-Dprefix=$epoxyPrefix" `
+            -Dtests=false `
+            -Ddocs=false `
+            -Degl=no `
+            -Dglx=no `
+            -Ddefault_library=shared
+          if ($LASTEXITCODE -ne 0) { throw "meson setup failed" }
+
+          ninja -C deps/epoxy-build install
+          if ($LASTEXITCODE -ne 0) { throw "ninja install for libepoxy failed" }
+
+          Copy-Item -Path "$epoxySrc/COPYING" -Destination 'deps/epoxy/COPYING' -Force
+          Remove-Item -Recurse -Force deps/epoxy-build, $epoxySrc, $epoxyZip
+
+      - name: Configure CMake
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).Path.Replace('\', '/')
+          $cmakeOut = & cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DBUILD_QT=OFF -DBUILD_SDL=ON -DSDL_VERSION=2 `
+            -DBUILD_STATIC=ON -DBUILD_SHARED=OFF `
+            -DBUILD_GL=ON -DBUILD_GLES2=ON -DBUILD_GLES3=ON -DUSE_EPOXY=ON `
+            -DUSE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DZLIB_BUILD_TESTING=OFF `
+            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=OFF -DUSE_LZMA=ON `
+            -DUSE_FFMPEG=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LUA=OFF `
+            -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DUSE_DISCORD_RPC=OFF `
+            -DENABLE_SCRIPTING=OFF -DENABLE_GDB_STUB=OFF `
+            "-DSDL2_INCLUDE_DIRS=$root/deps/SDL2-2.30.11/include" `
+            "-DSDL2_LIBRARIES=$root/deps/SDL2-2.30.11/lib/x64/SDL2.lib" `
+            "-DSDL2MAIN_LIBRARY=$root/deps/SDL2-2.30.11/lib/x64/SDL2main.lib" `
+            "-DEPOXY_INCLUDE_DIRS=$root/deps/epoxy/include" `
+            "-DEPOXY_LIBRARIES=$root/deps/epoxy/lib/epoxy.lib" 2>&1
+          $cmakeOut | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
+
+          $summary = $cmakeOut -join "`n"
+          foreach ($expected in @('SDL \(2\): ON', 'OpenGL support: libepoxy', 'ZIP support: minizip \(included\)', '7-Zip support: ON')) {
+            if ($summary -notmatch $expected) {
+              throw "Expected CMake feature '$expected' missing from configure summary"
+            }
+          }
+
+      - name: Build rbGBA
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build build --target rbGBA
+          if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path 'build/rbGBA.exe')) { throw "build/rbGBA.exe was not produced" }
+
+      - name: Stage portable bundle
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = 'dist/rbGBA'
+          if (Test-Path 'dist') { Remove-Item -Recurse -Force 'dist' }
+          New-Item -ItemType Directory -Path "$stage/licenses" -Force | Out-Null
+
+          Copy-Item 'build/rbGBA.exe' "$stage/"
+          Copy-Item 'deps/SDL2-2.30.11/lib/x64/SDL2.dll' "$stage/"
+          Copy-Item 'deps/epoxy/bin/epoxy-0.dll' "$stage/"
+
+          $vcCrt = (Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT" -Directory | Select-Object -First 1).FullName
+          if (-not $vcCrt) { throw "VC++ CRT directory not found under $env:VCToolsRedistDir\x64" }
+          foreach ($crtDll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+            Copy-Item (Join-Path $vcCrt $crtDll) "$stage/"
+          }
+
+          Copy-Item 'README.md', 'LICENSE' "$stage/"
+          Copy-Item 'deps/SDL2-2.30.11/LICENSE.txt' "$stage/licenses/SDL2-LICENSE.txt"
+          Copy-Item 'deps/epoxy/COPYING' "$stage/licenses/libepoxy-COPYING.txt"
+          Copy-Item 'src/third-party/imgui/LICENSE.txt' "$stage/licenses/imgui-LICENSE.txt"
+          Copy-Item 'res/licenses/inih.txt' "$stage/licenses/inih.txt"
+          Copy-Item 'src/third-party/zlib/LICENSE' "$stage/licenses/zlib-LICENSE.txt"
+
+      - name: Audit DLL dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = 'dist/rbGBA'
+          $bundled = (Get-ChildItem $stage -Filter '*.dll' | ForEach-Object { $_.Name.ToLowerInvariant() })
+          $osAllowlist = @(
+            'kernel32.dll', 'user32.dll', 'gdi32.dll', 'shell32.dll',
+            'ole32.dll', 'oleaut32.dll', 'comdlg32.dll', 'advapi32.dll',
+            'ws2_32.dll', 'shlwapi.dll', 'imm32.dll', 'opengl32.dll',
+            'winmm.dll', 'version.dll', 'setupapi.dll', 'ucrtbase.dll'
+          )
+          $dumpOut = & dumpbin /dependents "$stage/rbGBA.exe"
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed with exit code $LASTEXITCODE" }
+          $dlls = $dumpOut | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9_.\-]+\.dll$' }
+          if (-not $dlls) { throw "No DLL imports parsed from dumpbin output" }
+          foreach ($dll in $dlls) {
+            $lower = $dll.ToLowerInvariant()
+            if ($bundled -contains $lower) { continue }
+            if ($osAllowlist -contains $lower) { continue }
+            if ($lower -match '^api-ms-win-crt-.*\.dll$') { continue }
+            throw "Unexpected unbundled DLL dependency: $dll"
+          }
+          Write-Host "DLL audit passed ($($dlls.Count) imports verified)."
+
+      - name: Package zip and smoke-test extracted binary
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $zipName = "rbGBA-$($env:GITHUB_REF_NAME)-windows-x64.zip"
+          } else {
+            $zipName = 'rbGBA-windows-x64.zip'
+          }
+          $zipPath = "dist/$zipName"
+          Compress-Archive -Path 'dist/rbGBA/*' -DestinationPath $zipPath -Force
+
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'rbgba-smoke'
+          if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
+          Expand-Archive -Path $zipPath -DestinationPath $smokeDir -Force
+          $exePath = Join-Path $smokeDir 'rbGBA.exe'
+          $proc = Start-Process -FilePath $exePath -ArgumentList '--version' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "Extracted rbGBA.exe --version failed with exit code $($proc.ExitCode)"
+          }
+
+          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
+          Add-Content -Path $env:GITHUB_ENV -Value "ZIP_NAME=$zipName"
+          Add-Content -Path $env:GITHUB_ENV -Value "ZIP_PATH=$zipPath"
+          Add-Content -Path $env:GITHUB_ENV -Value "ZIP_SHA256=$zipHash"
+          Write-Host "Packaged $zipPath (SHA256=$zipHash)"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_PATH }}
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $commitSubject = (git log -1 --pretty=%s $env:GITHUB_SHA).Trim()
+          $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss UTC')
+          $zipPath = $env:ZIP_PATH
+
+          $notes = @(
+            "### rbGBA Windows x64 Portable Build",
+            "",
+            "- **Commit:** ``$shortSha`` ($commitSubject)",
+            "- **Built:** $buildDate",
+            "- **Archive:** ``$($env:ZIP_NAME)``",
+            "- **SHA-256:** ``$($env:ZIP_SHA256)``",
+            "",
+            "#### Quick Start",
+            "1. Download and extract ``$($env:ZIP_NAME)``.",
+            "2. Run ``rbGBA.exe``."
+          )
+          $notesFile = 'dist/release-notes.md'
+          $notes -join "`n" | Set-Content -Path $notesFile -Encoding utf8
+
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+            $title = "rbGBA $tag"
+          } else {
+            $tag = 'latest'
+            $title = 'rbGBA Latest Build (master)'
+            git tag -f $tag $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { throw "Failed to update local tag '$tag'" }
+            git push origin "refs/tags/$tag" --force
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push tag '$tag'" }
+          }
+
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & gh release view $tag *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevPref
+
+          if ($releaseExists) {
+            gh release upload $tag $zipPath --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            gh release edit $tag --title $title --notes-file $notesFile --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+          } else {
+            gh release create $tag $zipPath --title $title --notes-file $notesFile --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }
