@@ -187,6 +187,9 @@ struct mCoreNetplayContext {
 	bool lobbyDone;
 	bool connected;
 	bool disconnected;
+	volatile int lobbyStage;
+	volatile int lobbyConnectedCount;
+	volatile uint8_t lobbyConnectedMask;
 	char errorMessage[256];
 
 	struct mCoreNetplayInputSlot localInputs[mCORE_NETPLAY_INPUT_RING];

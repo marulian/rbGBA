@@ -5,6 +5,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include "main.h"
 
+#ifdef ENABLE_RBGBA_UI
+#include "rbgba-ui.h"
+#endif
+
 #include <mgba/internal/debugger/cli-debugger.h>
 
 #ifdef ENABLE_SCRIPTING
@@ -48,8 +52,13 @@ static void _loadState(struct mCoreThread* thread) {
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
-	AttachConsole(ATTACH_PARENT_PROCESS);
-	freopen("CONOUT$", "w", stdout);
+	if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+		freopen("CONOUT$", "w", stdout);
+		freopen("CONOUT$", "w", stderr);
+	} else {
+		freopen("NUL", "w", stdout);
+		freopen("NUL", "w", stderr);
+	}
 #endif
 	struct mSDLRenderer renderer = {0};
 
@@ -72,6 +81,35 @@ int main(int argc, char** argv) {
 
 	mSubParserGraphicsInit(&subparser, &graphicsOpts);
 	bool parsed = mArgumentsParse(&args, argc, argv, &subparser, 1);
+#ifdef ENABLE_RBGBA_UI
+	if (!parsed || args.showHelp) {
+		usage(argv[0], NULL, NULL, &subparser, 1);
+		mArgumentsDeinit(&args);
+		return !parsed;
+	}
+	if (args.showVersion) {
+		version(argv[0]);
+		mArgumentsDeinit(&args);
+		return 0;
+	}
+	bool useClassicFallback = args.debugCli || args.debugGdb;
+	if (!useClassicFallback) {
+		const char* swVal = HashTableLookup(&args.configOverrides, "softwareRenderer");
+		if (swVal && atoi(swVal) != 0) {
+			useClassicFallback = true;
+		}
+	}
+	if (!useClassicFallback) {
+		int ret = rbgbaRunUI(&args, &graphicsOpts);
+		mArgumentsDeinit(&args);
+		return ret;
+	}
+	if (!args.fname) {
+		usage(argv[0], NULL, NULL, &subparser, 1);
+		mArgumentsDeinit(&args);
+		return 1;
+	}
+#else
 	if (!args.fname && !args.showVersion) {
 		parsed = false;
 	}
@@ -85,6 +123,7 @@ int main(int argc, char** argv) {
 		mArgumentsDeinit(&args);
 		return 0;
 	}
+#endif
 
 	if (!SDL_OK(SDL_Init(SDL_INIT_VIDEO))) {
 		printf("Could not initialize video: %s\n", SDL_GetError());
@@ -235,10 +274,11 @@ int wmain(int argc, wchar_t** argv) {
 
 static struct mCore* _createNetplayAuxCore(struct mSDLRenderer* renderer, const char* romPath) {
 	struct mCore* core = mCoreFind(romPath);
-	if (!core || core->platform(core) != mPLATFORM_GBA || !core->init(core)) {
-		if (core) {
-			core->deinit(core);
-		}
+	if (!core) {
+		return NULL;
+	}
+	if (core->platform(core) != mPLATFORM_GBA || !core->init(core)) {
+		free(core);
 		return NULL;
 	}
 	mCoreInitConfig(core, PORT);
@@ -533,7 +573,7 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 				secondary = NULL;
 			}
 		} else if (secondary) {
-			secondary->deinit(secondary);
+			free(secondary);
 			secondary = NULL;
 		}
 		free(savedThreadedVideo);

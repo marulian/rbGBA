@@ -96,6 +96,23 @@ set(SDL_LIBRARY "${SDL_LIBRARY}" PARENT_SCOPE)
 set(SDLMAIN_LIBRARY "${SDLMAIN_LIBRARY}" PARENT_SCOPE)
 
 set(MAIN_SRC ${CMAKE_CURRENT_SOURCE_DIR}/main.c)
+set(RBGBA_UI_ENABLED OFF)
+
+if(BUILD_GL AND SDL_VERSION EQUAL "2")
+	set(RBGBA_UI_ENABLED ON)
+	set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/src/third-party/imgui)
+	list(APPEND MAIN_SRC
+		${CMAKE_CURRENT_SOURCE_DIR}/rbgba-ui.cpp
+		${IMGUI_DIR}/imgui.cpp
+		${IMGUI_DIR}/imgui_draw.cpp
+		${IMGUI_DIR}/imgui_tables.cpp
+		${IMGUI_DIR}/imgui_widgets.cpp
+		${IMGUI_DIR}/backends/imgui_impl_sdl2.cpp
+		${IMGUI_DIR}/backends/imgui_impl_opengl2.cpp)
+	if(WIN32)
+		list(APPEND SDL_LIBRARY comdlg32)
+	endif()
+endif()
 
 if(BUILD_GL)
 	list(APPEND MAIN_SRC ${CMAKE_CURRENT_SOURCE_DIR}/gl-sdl.c)
@@ -119,13 +136,18 @@ if(ENABLE_SCRIPTING)
 endif()
 
 add_executable(${BINARY_NAME}-sdl WIN32 ${PLATFORM_SRC} ${MAIN_SRC})
-set_target_properties(${BINARY_NAME}-sdl PROPERTIES COMPILE_DEFINITIONS "${FEATURE_DEFINES};${FUNCTION_DEFINES};${OS_DEFINES}")
+set(SDL_UI_DEFINES "${FEATURE_DEFINES};${FUNCTION_DEFINES};${OS_DEFINES}")
+if(RBGBA_UI_ENABLED)
+	list(APPEND SDL_UI_DEFINES ENABLE_RBGBA_UI)
+	target_include_directories(${BINARY_NAME}-sdl PRIVATE ${CMAKE_SOURCE_DIR}/src/third-party/imgui ${CMAKE_SOURCE_DIR}/src/third-party/imgui/backends)
+	set_target_properties(${BINARY_NAME}-sdl PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+endif()
+set_target_properties(${BINARY_NAME}-sdl PROPERTIES COMPILE_DEFINITIONS "${SDL_UI_DEFINES}" OUTPUT_NAME "rbGBA")
 target_link_libraries(${BINARY_NAME}-sdl ${BINARY_NAME} ${PLATFORM_LIBRARY} ${OPENGL_LIBRARY} ${OPENGLES2_LIBRARY})
-if(NOT WIN32)
-	set_target_properties(${BINARY_NAME}-sdl PROPERTIES OUTPUT_NAME ${BINARY_NAME})
-else()
+if(WIN32)
 	set_target_properties(${BINARY_NAME}-sdl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
+add_custom_target(rbGBA DEPENDS ${BINARY_NAME}-sdl)
 install(TARGETS ${BINARY_NAME}-sdl DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT ${BINARY_NAME}-sdl)
 if(UNIX)
 	install(FILES ${PROJECT_SOURCE_DIR}/doc/mgba.6 DESTINATION ${MANDIR}/man6 COMPONENT ${BINARY_NAME}-sdl)

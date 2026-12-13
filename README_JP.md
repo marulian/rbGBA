@@ -1,15 +1,16 @@
-mGBA
-====
+rbGBA
+=====
 
-mGBAは、ゲームボーイアドバンスのゲームを実行するためのエミュレーターです。mGBAの目標は、既存の多くのゲームボーイアドバンスエミュレーターよりも高速かつ正確であり、他のエミュレーターにはない機能を追加することです。また、ゲームボーイおよびゲームボーイカラーのゲームもサポートしています。
+rbGBAは、ゲームボーイアドバンス、ゲームボーイ、およびゲームボーイカラーのゲームを実行するためのエミュレーターです。Jeffrey Pfau氏による[mGBA](https://github.com/mgba-emu/mgba)をベースにしており、**2〜4人対応のオンラインGBAロールバックネットプレイ**、**セカンドインスタンス Run-Ahead**（入力遅延低減）、および**内蔵デスクトップUI（`rbGBA`）**を追加しています。
 
-最新のニュースとダウンロードは、[mgba.io](https://mgba.io/)で見つけることができます。
-
-[![Build status](https://buildbot.mgba.io/badges/build-win32.svg)](https://buildbot.mgba.io)
-[![Translation status](https://hosted.weblate.org/widgets/mgba/-/svg-badge.svg)](https://hosted.weblate.org/engage/mgba)
+rbGBAのソースコードとアップデートは[GitHub](https://github.com/marulian/rbGBA)で入手できます。元のmGBAプロジェクトについては[mgba.io](https://mgba.io/)をご覧ください。
 
 特徴
 --------
+
+- **オンラインGBAロールバックネットプレイ（2〜4人）**：Direct UDP（Host-Star入力リレー、決定論的ロックスッテプ通信ケーブル、ロールバック＆ステート再同期、ペア/非対称ROMおよびセーブデータ同期）に対応。
+- **セカンドインスタンス Run-Ahead**（最大6フレーム）：SDL/OpenGLフロントエンドでGBAおよびGB/GBCに対応し、2〜4人ネットプレイ用の専用スレッドシャドウRun-Aheadもサポート。
+- **内蔵デスクトップUI（`rbGBA`）**：ROM選択・最近のROM履歴、2〜4人ネットプレイのホスト/参加設定、ライブロビー表示、メニューバー、およびロールバック/FPS HUDオーバーレイを搭載（CLIフラグも完全互換）。
 
 - 高精度なゲームボーイアドバンスハードウェアのサポート[<sup>[1]</sup>](#missing)。
 - ゲームボーイ/ゲームボーイカラーのハードウェアサポート。
@@ -249,20 +250,23 @@ SQLite3、libpng、およびzlibはエミュレーターに含まれているた
 
 <a name="osxver">[3]</a> 10.9はQtポートにのみ必要です。10.7またはそれ以前のバージョンでQtポートをビルドまたは実行することは可能かもしれませんが、公式にはサポートされていません。SDLポートは10.5で動作することが知られており、古いバージョンでも動作する可能性があります。
 
-[downloads]: http://mgba.io/downloads.html
-[source]: https://github.com/mgba-emu/mgba/
+[downloads]: https://github.com/marulian/rbGBA/releases
+[source]: https://github.com/marulian/rbGBA
 
 著作権
 ---------
 
-mGBAの著作権は© 2013 – 2023 Jeffrey Pfauに帰属します。これは[Mozilla Public License version 2.0](https://www.mozilla.org/MPL/2.0/)の下で配布されています。配布されたLICENSEファイルにライセンスのコピーが含まれています。
+rbGBAは[mGBA](https://github.com/mgba-emu/mgba)（[mgba.io](https://mgba.io/)）をベースにしています。
 
-mGBAには次のサードパーティライブラリが含まれています：
+mGBAの著作権は© 2013 – 2026 Jeffrey Pfauに帰属します。これは[Mozilla Public License version 2.0](https://www.mozilla.org/MPL/2.0/)の下で配布されています。配布されたLICENSEファイルにライセンスのコピーが含まれています。rbGBAは同じMozilla Public License version 2.0の下で配布される派生物です。
+
+rbGBA（mGBA経由）には次のサードパーティライブラリが含まれています：
 
 - [inih](https://github.com/benhoyt/inih)、著作権© 2009 – 2020 Ben Hoyt、BSD 3-clauseライセンスの下で使用。
 - [LZMA SDK](http://www.7-zip.org/sdk.html)、パブリックドメイン。
 - [MurmurHash3](https://github.com/aappleby/smhasher)、Austin Applebyによる実装、パブリックドメイン。
 - [getopt for MSVC](https://github.com/skandhurkat/Getopt-for-Visual-Studio/)、パブリックドメイン。
 - [SQLite3](https://www.sqlite.org)、パブリックドメイン。
+- [Dear ImGui](https://github.com/ocornut/imgui)、著作権© 2014 – 2025 Omar Cornut、MITライセンスの下で使用。
 
 ゲームパブリッシャーであり、商業利用のためにmGBAのライセンスを取得したい場合は、[licensing@mgba.io](mailto:licensing@mgba.io)までメールでお問い合わせください。

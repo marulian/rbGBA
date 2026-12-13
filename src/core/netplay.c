@@ -1551,6 +1551,9 @@ bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* l
 		int joinedCount = 0;
 		uint8_t joinedMask = 0x01;
 		uint64_t lastWaitBroadcastMs = 0;
+		ctx->lobbyStage = 1;
+		ctx->lobbyConnectedCount = 1;
+		ctx->lobbyConnectedMask = 0x01;
 
 		while (joinedCount < n - 1) {
 			if (abortFlag && *abortFlag) {
@@ -1689,6 +1692,8 @@ bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* l
 				ctx->peers[assignedSlot].lastRecvMs = _nowMs();
 				joinedMask |= (uint8_t) (1u << assignedSlot);
 				++joinedCount;
+				ctx->lobbyConnectedMask = joinedMask;
+				ctx->lobbyConnectedCount = joinedCount + 1;
 
 				uint8_t ackPkt[NP_HELLO_ACK_SIZE];
 				_buildHelloAckPacket(ackPkt, ctx->sessionId, (uint8_t) n, (uint8_t) assignedSlot,
@@ -1707,6 +1712,9 @@ bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* l
 		return true;
 	} else {
 		uint64_t lastHelloMs = 0;
+		ctx->lobbyStage = 1;
+		ctx->lobbyConnectedCount = 1;
+		ctx->lobbyConnectedMask = 0x01;
 		while (true) {
 			if (abortFlag && *abortFlag) {
 				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Client connection aborted");
@@ -1788,6 +1796,8 @@ bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* l
 					}
 					ctx->peers[0].connected = true;
 					ctx->peers[0].lastRecvMs = _nowMs();
+					ctx->lobbyConnectedMask = (uint8_t) (0x01u | (1u << assigned));
+					ctx->lobbyConnectedCount = 2;
 					ctx->lobbyDone = true;
 					return true;
 				}
@@ -1831,6 +1841,9 @@ bool mCoreNetplayHandshakeSync(struct mCoreNetplayContext* ctx, struct mCore* co
 	}
 
 	if (ctx->config.role == mNETPLAY_ROLE_HOST) {
+		ctx->lobbyStage = 2;
+		ctx->lobbyConnectedCount = n;
+		ctx->lobbyConnectedMask = (uint8_t) ((1u << n) - 1u);
 		// Phase 2A: Gather saves from all Clients (1..n-1)
 		bool gathered[mCORE_NETPLAY_MAX_PLAYERS] = {false};
 		bool gatherHaveMeta[mCORE_NETPLAY_MAX_PLAYERS] = {false};
@@ -2186,14 +2199,24 @@ bool mCoreNetplayHandshakeSync(struct mCoreNetplayContext* ctx, struct mCore* co
 				if (type == NP_PKT_LOBBY_WAIT) {
 					uint64_t newDeadline = _nowMs() + (uint64_t) ctx->config.timeoutMs;
 					deadlineMs = newDeadline < absMaxMs ? newDeadline : absMaxMs;
+					if ((size_t) rxLen >= NP_LOBBY_WAIT_SIZE) {
+						ctx->lobbyConnectedMask = rx[NP_HEADER_SIZE + 1];
+						ctx->lobbyConnectedCount = rx[NP_HEADER_SIZE + 2];
+					}
 					continue;
 				}
 				if (type == NP_PKT_LOBBY_READY) {
 					lobbyReady = true;
+					ctx->lobbyStage = 2;
+					ctx->lobbyConnectedCount = n;
+					ctx->lobbyConnectedMask = (uint8_t) ((1u << n) - 1u);
 					continue;
 				}
 				if (type == NP_PKT_SAVE_ACK && (size_t) rxLen >= NP_SAVE_ACK_SIZE) {
 					lobbyReady = true;
+					ctx->lobbyStage = 2;
+					ctx->lobbyConnectedCount = n;
+					ctx->lobbyConnectedMask = (uint8_t) ((1u << n) - 1u);
 					uint8_t owner = rx[NP_HEADER_SIZE];
 					if (owner == (uint8_t) ctx->localPlayer) {
 						for (int i = 0; i < 16; ++i) {
@@ -2207,6 +2230,9 @@ bool mCoreNetplayHandshakeSync(struct mCoreNetplayContext* ctx, struct mCore* co
 				}
 				if (type == NP_PKT_SAVE_CHUNK && (size_t) rxLen >= NP_HEADER_SIZE + NP_SAVE_HEADER_SIZE) {
 					lobbyReady = true;
+					ctx->lobbyStage = 2;
+					ctx->lobbyConnectedCount = n;
+					ctx->lobbyConnectedMask = (uint8_t) ((1u << n) - 1u);
 					const uint8_t* sh = &rx[NP_HEADER_SIZE];
 					uint8_t owner = sh[0];
 					if (owner >= n || owner == (uint8_t) ctx->localPlayer) {
@@ -2313,6 +2339,7 @@ bool mCoreNetplayHandshakeSync(struct mCoreNetplayContext* ctx, struct mCore* co
 	for (int s = 0; s < n; ++s) {
 		ctx->peers[s].lastRecvMs = nowMs;
 	}
+	ctx->lobbyStage = 3;
 	ctx->connected = true;
 	return true;
 }

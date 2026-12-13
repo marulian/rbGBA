@@ -1,15 +1,16 @@
-mGBA
-====
+rbGBA
+=====
 
-mGBA ist ein Emulator für Game Boy Advance-Spiele. Das Ziel von mGBA ist, schneller und genauer als viele existierende Game Boy Advance-Emulatoren zu sein. Außerdem verfügt mGBA über Funktionen, die anderen Emulatoren fehlen. Zusätzlich werden auch Game Boy- und Game Boy Color-Spiele unterstützt.
+rbGBA ist ein Emulator für Game Boy Advance-Spiele sowie Game Boy- und Game Boy Color-Spiele. Er basiert auf [mGBA](https://github.com/mgba-emu/mgba) von Jeffrey Pfau und erweitert ihn um **Online-GBA-Rollback-Netplay (2–4 Spieler)**, **Second-Instance Run-Ahead** zur Reduzierung der Eingabeverzögerung sowie eine **integrierte Desktop-Oberfläche (`rbGBA`)**.
 
-Aktuelle Neuigkeiten und Downloads findest Du auf [mgba.io](https://mgba.io).
-
-[![Build-Status](https://buildbot.mgba.io/badges/build-win32.svg)](https://buildbot.mgba.io)
-[![Status der Übersetzungen](https://hosted.weblate.org/widgets/mgba/-/svg-badge.svg)](https://hosted.weblate.org/engage/mgba)
+Quellcode und Updates für rbGBA findest Du auf [GitHub](https://github.com/marulian/rbGBA). Das ursprüngliche mGBA-Projekt findest Du unter [mgba.io](https://mgba.io/).
 
 Features
 --------
+
+- **Online-GBA-Rollback-Netplay (2–4 Spieler)** über Direct UDP (Host-Star-Eingabe-Relay, deterministisches Lockstep-Link-Kabel, Rollback & State-Resync, gepaarte/asymmetrische ROMs und automatische Spielstand-Synchronisation).
+- **Second-Instance Run-Ahead** (bis zu 6 Frames) für GBA und GB/GBC im SDL/OpenGL-Frontend, inklusive dediziertem Shadow-Run-Ahead-Thread für 2–4-Spieler-Netplay.
+- **Integrierte Desktop-UI (`rbGBA`)**: ROM-Auswahl mit Zuletzt-gespielt-Liste, 2–4P-Netplay-Host/Join-Einrichtung, Live-Lobby, Menüleiste und Rollback/FPS-HUD (bei voller CLI-Kompatibilität).
 
 - Sehr genaue Unterstützung der Game Boy Advance-Hardware[<sup>[1]</sup>](#missing).
 - Unterstützung der Game Boy-/Game Boy Color-Hardware.
@@ -247,20 +248,23 @@ Fußnoten
 
 <a name="osxver">[3]</a> 10.9 wird nur für die Qt-Portierung benötigt. Es ist wahrscheinlich möglich, die Qt-Portierung unter macOS 10.7 und älter zu bauen und zu nutzen, aber das wird nicht offiziell unterstützt. Die SDL-Portierung ist dafür bekannt, mit 10.7 und möglicherweise auf älteren Versionen zu funktionieren.
 
-[downloads]: http://mgba.io/downloads.html
-[source]: https://github.com/mgba-emu/mgba/
+[downloads]: https://github.com/marulian/rbGBA/releases
+[source]: https://github.com/marulian/rbGBA
 
 Copyright
 ---------
 
-Copyright für mGBA © 2013 – 2026 Jeffrey Pfau. mGBA wird unter der [Mozilla Public License version 2.0](https://www.mozilla.org/MPL/2.0/) veröffentlicht. Eine Kopie der Lizenz ist in der mitgelieferten Datei LICENSE verfügbar.
+rbGBA basiert auf [mGBA](https://github.com/mgba-emu/mgba) ([mgba.io](https://mgba.io/)).
 
-mGBA beinhaltet die folgenden Bibliotheken von Drittanbietern:
+Copyright für mGBA © 2013 – 2026 Jeffrey Pfau. mGBA wird unter der [Mozilla Public License version 2.0](https://www.mozilla.org/MPL/2.0/) veröffentlicht. Eine Kopie der Lizenz ist in der mitgelieferten Datei LICENSE verfügbar. rbGBA ist ein abgeleitetes Werk unter derselben Mozilla Public License Version 2.0.
+
+rbGBA (über mGBA) beinhaltet die folgenden Bibliotheken von Drittanbietern:
 
 - [inih](https://github.com/benhoyt/inih), Copyright © 2009 – 2020 Ben Hoyt, verwendet unter einer BSD 3-clause-Lizenz.
 - [LZMA SDK](http://www.7-zip.org/sdk.html), Public Domain.
 - [MurmurHash3](https://github.com/aappleby/smhasher), Implementierung von Austin Appleby, Public Domain.
 - [getopt fot MSVC](https://github.com/skandhurkat/Getopt-for-Visual-Studio/), Public Domain.
 - [SQLite3](https://www.sqlite.org), Public Domain.
+- [Dear ImGui](https://github.com/ocornut/imgui), Copyright © 2014 – 2025 Omar Cornut, verwendet unter der MIT-Lizenz.
 
 Wenn Du ein Spiele-Publisher bist und mGBA für kommerzielle Verwendung lizenzieren möchtest, schreibe bitte eine e-Mail an [licensing@mgba.io](mailto:licensing@mgba.io) für weitere Informationen.

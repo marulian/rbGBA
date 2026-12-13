@@ -9,7 +9,8 @@ Features
 --------
 
 - **Online GBA rollback netplay (2–4 players)** over Direct UDP (Host-Star input relay, deterministic lockstep link cable, rollback and state resync, paired/asymmetric ROM and save-file synchronization, isolated per-player view and input).
-- **Second-Instance Run-Ahead** (up to 6 frames) for GBA and GB/GBC in the SDL frontend (software renderer, OpenGL, and `threadedVideo`), including threaded shadow run-ahead compatible with 2–4 player netplay.
+- **Second-Instance Run-Ahead** (up to 6 frames) for GBA and GB/GBC in the SDL/OpenGL frontend (software renderer, OpenGL, and `threadedVideo`), including threaded shadow run-ahead compatible with 2–4 player netplay.
+- **Built-in Desktop UI (`rbGBA`)**: Single-player ROM launcher with recent ROMs, 2–4P GBA netplay host/join setup, live lobby progress, in-game menu bar, and rollback/FPS HUD overlay (while preserving full CLI support).
 - Highly accurate Game Boy Advance hardware support[<sup>[1]</sup>](#missing).
 - Game Boy/Game Boy Color hardware support.
 - Fast emulation. Known to run at full speed even on low end hardware, such as netbooks.
@@ -84,10 +85,21 @@ The following mappers are partially supported:
 - A comprehensive debug suite.
 - Wireless adapter support.
 
+Desktop UI (`rbGBA`)
+--------------------
+
+Launching `rbGBA` directly (no terminal required) opens the built-in Dear ImGui desktop interface:
+
+- **Single Player tab**: Native file picker and drag-and-drop ROM loading, up to 10 recent ROMs (double-click to play), Run-Ahead slider (`0–6` frames), and optional external BIOS selection.
+- **Netplay (2–4P GBA) tab**: Host or Join mode, UDP port and host IP/address, `2–4` player count, input delay (`0–6`), max rollback (`1–12`), Netplay Run-Ahead (`0–6`, `2×N`-core shadow thread), paired/mixed per-slot ROMs, and a live **Netplay Lobby** modal showing connected players with a **Cancel** button.
+- **Settings & In-Game Menu / HUD**: Display options (aspect ratio lock, integer scaling, bilinear filter, fullscreen via `Alt+Enter`), audio volume and mute, live HUD overlay (`F3` — shows FPS/Run-Ahead in single-player or slot/frame/rollbacks/sync status in netplay), fullscreen menu bar toggle (`F1`), and persistent settings saved to `rbgba-ui.ini` in the config directory.
+
+All CLI flags (`rbGBA --help`, `--netplay-host`, `--netplay-join`, `--run-ahead`, etc.) continue to work and auto-launch directly inside the `rbGBA` window.
+
 Rollback Netplay (2–4 Players, GBA)
 -----------------------------------
 
-rbGBA implements deterministic 2–4 player GBA link-cable rollback netplay in the SDL frontend (`mgba-sdl`):
+rbGBA implements deterministic 2–4 player GBA link-cable rollback netplay in `rbGBA` (both via the built-in GUI and CLI):
 
 - **Shared lockstep state, isolated player view**: All `N` (2–4) GBA instances run locally in deterministic lockstep over a shared virtual link cable, acting as one synchronized state while each player only sees and controls their assigned slot (remote slots stay hidden).
 - **Host-Star Direct UDP Relay (Protocol v2)**: The host listens on a single UDP port (`--netplay-host PORT`), receives client inputs, and relays all slot inputs back to every connected peer.
@@ -109,31 +121,31 @@ rbGBA implements deterministic 2–4 player GBA link-cable rollback netplay in t
 
 2-player session (identical ROM):
 
-	mgba-sdl --netplay-host 23456 game.gba
-	mgba-sdl --netplay-join 192.168.1.10:23456 game.gba
+	rbGBA --netplay-host 23456 game.gba
+	rbGBA --netplay-join 192.168.1.10:23456 game.gba
 
 3-player or 4-player session with 2 frames of run-ahead:
 
-	mgba-sdl --netplay-host 23456 --netplay-players 3 --run-ahead 2 game.gba
-	mgba-sdl --netplay-join 192.168.1.10:23456 --run-ahead 2 game.gba
+	rbGBA --netplay-host 23456 --netplay-players 3 --run-ahead 2 game.gba
+	rbGBA --netplay-join 192.168.1.10:23456 --run-ahead 2 game.gba
 
 2-player paired/asymmetric ROMs:
 
-	mgba-sdl --netplay-host 23456 --remote-rom sapphire.gba ruby.gba
-	mgba-sdl --netplay-join 192.168.1.10:23456 --remote-rom ruby.gba sapphire.gba
+	rbGBA --netplay-host 23456 --remote-rom sapphire.gba ruby.gba
+	rbGBA --netplay-join 192.168.1.10:23456 --remote-rom ruby.gba sapphire.gba
 
 Second-Instance Run-Ahead
 -------------------------
 
-rbGBA includes Second-Instance Run-Ahead (up to `6` frames) in the SDL frontend (`mgba-sdl`) to reduce perceived input latency:
+rbGBA includes Second-Instance Run-Ahead (up to `6` frames) in `rbGBA` (via the GUI or `--run-ahead` CLI flag) to reduce perceived input latency:
 
 - **GBA & GB/GBC support**: Works with both GBA and GB/GBC cores across the software renderer, OpenGL, and `threadedVideo=1`.
 - **Fast-path stepping & automatic resync**: When inputs match the previous frame, the secondary instance advances directly; when inputs or SRAM state change, it resyncs from the primary core and steps ahead `N` frames.
 - **Threaded Shadow Run-Ahead with Netplay**: When `--run-ahead N` is combined with `--netplay-host` or `--netplay-join`, rbGBA runs a dedicated shadow thread with a parallel set of `N` lockstep GBA cores (`2×N` cores total) so local display latency is reduced without affecting canonical netplay determinism.
 
-Usage:
+Usage (launch `rbGBA` with no arguments for the GUI, or pass CLI flags directly):
 
-	mgba-sdl --run-ahead 2 game.gba
+	rbGBA --run-ahead 2 game.gba
 
 Supported Platforms
 -------------------
@@ -318,5 +330,6 @@ rbGBA (via mGBA) contains the following third-party libraries:
 - [MurmurHash3](https://github.com/aappleby/smhasher) implementation by Austin Appleby, which is public domain.
 - [getopt for MSVC](https://github.com/skandhurkat/Getopt-for-Visual-Studio/), which is public domain.
 - [SQLite3](https://www.sqlite.org), which is public domain.
+- [Dear ImGui](https://github.com/ocornut/imgui), which is copyright © 2014 – 2025 Omar Cornut and used under the MIT license.
 
 If you are a game publisher and wish to license mGBA for commercial usage, please email [licensing@mgba.io](mailto:licensing@mgba.io) for more information.

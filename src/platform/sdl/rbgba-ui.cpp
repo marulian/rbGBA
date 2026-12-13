@@ -1,0 +1,1947 @@
+/* Copyright (c) 2013-2026 Jeffrey Pfau
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+#include "rbgba-ui.h"
+#include "main.h"
+
+#include <mgba/core/cheats.h>
+#include <mgba/core/config.h>
+#include <mgba/core/core.h>
+#include <mgba/core/input.h>
+#include <mgba/core/log.h>
+#include <mgba/core/netplay.h>
+#include <mgba/core/serialize.h>
+#include <mgba/core/sync.h>
+#include <mgba/core/thread.h>
+#include <mgba/core/version.h>
+#include <mgba/feature/commandline.h>
+#include <mgba/internal/gba/input.h>
+#include <mgba-util/threading.h>
+#include <mgba-util/vfs.h>
+
+#include <SDL.h>
+#include <SDL_opengl.h>
+
+#include "imgui.h"
+#include "imgui_impl_opengl2.h"
+#include "imgui_impl_sdl2.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <commdlg.h>
+#include <direct.h>
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
+#else
+#include <sys/stat.h>
+#endif
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#define RBGBA_PORT "sdl"
+#define RBGBA_MAX_RECENTS 10
+
+namespace {
+
+enum SessionState {
+	SESSION_IDLE = 0,
+	SESSION_NETPLAY_CONNECTING = 1,
+	SESSION_RUNNING = 2
+};
+
+struct UiSettings {
+	// Single-player
+	std::string lastRom;
+	std::string lastRomDir;
+	std::string biosPath;
+	bool useBios = true;
+	std::vector<std::string> recentRoms;
+	int runAheadFrames = 0;
+	int windowScale = 3;
+	bool fullscreen = false;
+	bool lockAspectRatio = true;
+	bool integerScaling = false;
+	bool linearFilter = false;
+	bool showHud = true;
+	int volume = 100;
+	bool muted = false;
+
+	// Netplay
+	int netplayMode = 0; // 0 = Host, 1 = Join
+	std::string netplayRom;
+	int netplayHostPort = 23456;
+	std::string netplayJoinHost = "127.0.0.1";
+	int netplayJoinPort = 23456;
+	int netplayPlayers = 2;
+	int netplayDelay = 1;
+	int netplayMaxRollback = 6;
+	int netplayRunAhead = 0;
+	bool netplayMixedRoms = false;
+	std::string netplayRemoteRom;
+	std::string netplaySlotRoms[mCORE_NETPLAY_MAX_PLAYERS];
+	int netplayRequestedSlot = 0; // 0 = Auto, 1..3
+};
+
+static std::string trimStr(const std::string& s) {
+	size_t a = 0;
+	while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) {
+		++a;
+	}
+	size_t b = s.size();
+	while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) {
+		--b;
+	}
+	return s.substr(a, b - a);
+}
+
+static std::string basenameOf(const std::string& path) {
+	size_t pos = path.find_last_of("/\\");
+	if (pos == std::string::npos) {
+		return path;
+	}
+	return path.substr(pos + 1);
+}
+
+static std::string dirnameOf(const std::string& path) {
+	size_t pos = path.find_last_of("/\\");
+	if (pos == std::string::npos) {
+		return "";
+	}
+	return path.substr(0, pos);
+}
+
+static std::string getUiIniPath() {
+	char dir[PATH_MAX] = {0};
+	mCoreConfigDirectory(dir, sizeof(dir));
+#ifdef _WIN32
+	_mkdir(dir);
+#else
+	mkdir(dir, 0755);
+#endif
+	std::string path(dir);
+	if (!path.empty() && path.back() != '/' && path.back() != '\\') {
+		path += PATH_SEP;
+	}
+	path += "rbgba-ui.ini";
+	return path;
+}
+
+static void addRecentRom(UiSettings& cfg, const std::string& romPath) {
+	if (romPath.empty()) {
+		return;
+	}
+	auto it = std::remove(cfg.recentRoms.begin(), cfg.recentRoms.end(), romPath);
+	cfg.recentRoms.erase(it, cfg.recentRoms.end());
+	cfg.recentRoms.insert(cfg.recentRoms.begin(), romPath);
+	if (cfg.recentRoms.size() > RBGBA_MAX_RECENTS) {
+		cfg.recentRoms.resize(RBGBA_MAX_RECENTS);
+	}
+	std::string dir = dirnameOf(romPath);
+	if (!dir.empty()) {
+		cfg.lastRomDir = dir;
+	}
+}
+
+static void loadUiSettings(UiSettings& cfg) {
+	std::string path = getUiIniPath();
+	FILE* f = fopen(path.c_str(), "rb");
+	if (!f) {
+		return;
+	}
+	char line[2048];
+	while (fgets(line, sizeof(line), f)) {
+		std::string s = trimStr(line);
+		if (s.empty() || s[0] == '#' || s[0] == ';') {
+			continue;
+		}
+		size_t eq = s.find('=');
+		if (eq == std::string::npos) {
+			continue;
+		}
+		std::string k = trimStr(s.substr(0, eq));
+		std::string v = trimStr(s.substr(eq + 1));
+
+		if (k == "lastRom") cfg.lastRom = v;
+		else if (k == "lastRomDir") cfg.lastRomDir = v;
+		else if (k == "biosPath") cfg.biosPath = v;
+		else if (k == "useBios") cfg.useBios = (atoi(v.c_str()) != 0);
+		else if (k == "runAheadFrames") cfg.runAheadFrames = std::max(0, std::min(mCORE_RUNAHEAD_MAX_FRAMES, atoi(v.c_str())));
+		else if (k == "windowScale") cfg.windowScale = std::max(1, std::min(6, atoi(v.c_str())));
+		else if (k == "fullscreen") cfg.fullscreen = (atoi(v.c_str()) != 0);
+		else if (k == "lockAspectRatio") cfg.lockAspectRatio = (atoi(v.c_str()) != 0);
+		else if (k == "integerScaling") cfg.integerScaling = (atoi(v.c_str()) != 0);
+		else if (k == "linearFilter") cfg.linearFilter = (atoi(v.c_str()) != 0);
+		else if (k == "showHud") cfg.showHud = (atoi(v.c_str()) != 0);
+		else if (k == "volume") cfg.volume = std::max(0, std::min(100, atoi(v.c_str())));
+		else if (k == "muted") cfg.muted = (atoi(v.c_str()) != 0);
+		else if (k == "netplayMode") cfg.netplayMode = (atoi(v.c_str()) != 0) ? 1 : 0;
+		else if (k == "netplayRom") cfg.netplayRom = v;
+		else if (k == "netplayHostPort") cfg.netplayHostPort = std::max(1, std::min(65535, atoi(v.c_str())));
+		else if (k == "netplayJoinHost") cfg.netplayJoinHost = v.empty() ? "127.0.0.1" : v;
+		else if (k == "netplayJoinPort") cfg.netplayJoinPort = std::max(1, std::min(65535, atoi(v.c_str())));
+		else if (k == "netplayPlayers") cfg.netplayPlayers = std::max(2, std::min(mCORE_NETPLAY_MAX_PLAYERS, atoi(v.c_str())));
+		else if (k == "netplayDelay") cfg.netplayDelay = std::max(0, std::min(6, atoi(v.c_str())));
+		else if (k == "netplayMaxRollback") cfg.netplayMaxRollback = std::max(1, std::min(mCORE_NETPLAY_MAX_ROLLBACK, atoi(v.c_str())));
+		else if (k == "netplayRunAhead") cfg.netplayRunAhead = std::max(0, std::min(mCORE_NETPLAY_MAX_RUN_AHEAD, atoi(v.c_str())));
+		else if (k == "netplayMixedRoms") cfg.netplayMixedRoms = (atoi(v.c_str()) != 0);
+		else if (k == "netplayRemoteRom") cfg.netplayRemoteRom = v;
+		else if (k == "netplayRequestedSlot") cfg.netplayRequestedSlot = std::max(0, std::min(3, atoi(v.c_str())));
+		else if (k.rfind("netplaySlotRom", 0) == 0 && k.size() == 15) {
+			int idx = k[14] - '0';
+			if (idx >= 0 && idx < mCORE_NETPLAY_MAX_PLAYERS) {
+				cfg.netplaySlotRoms[idx] = v;
+			}
+		} else if (k.rfind("recent", 0) == 0 && !v.empty()) {
+			if (cfg.recentRoms.size() < RBGBA_MAX_RECENTS) {
+				if (std::find(cfg.recentRoms.begin(), cfg.recentRoms.end(), v) == cfg.recentRoms.end()) {
+					cfg.recentRoms.push_back(v);
+				}
+			}
+		}
+	}
+	fclose(f);
+}
+
+static void saveUiSettings(const UiSettings& cfg) {
+	std::string path = getUiIniPath();
+	FILE* f = fopen(path.c_str(), "wb");
+	if (!f) {
+		return;
+	}
+	fprintf(f, "lastRom=%s\n", cfg.lastRom.c_str());
+	fprintf(f, "lastRomDir=%s\n", cfg.lastRomDir.c_str());
+	fprintf(f, "biosPath=%s\n", cfg.biosPath.c_str());
+	fprintf(f, "useBios=%d\n", cfg.useBios ? 1 : 0);
+	fprintf(f, "runAheadFrames=%d\n", cfg.runAheadFrames);
+	fprintf(f, "windowScale=%d\n", cfg.windowScale);
+	fprintf(f, "fullscreen=%d\n", cfg.fullscreen ? 1 : 0);
+	fprintf(f, "lockAspectRatio=%d\n", cfg.lockAspectRatio ? 1 : 0);
+	fprintf(f, "integerScaling=%d\n", cfg.integerScaling ? 1 : 0);
+	fprintf(f, "linearFilter=%d\n", cfg.linearFilter ? 1 : 0);
+	fprintf(f, "showHud=%d\n", cfg.showHud ? 1 : 0);
+	fprintf(f, "volume=%d\n", cfg.volume);
+	fprintf(f, "muted=%d\n", cfg.muted ? 1 : 0);
+
+	fprintf(f, "netplayMode=%d\n", cfg.netplayMode);
+	fprintf(f, "netplayRom=%s\n", cfg.netplayRom.c_str());
+	fprintf(f, "netplayHostPort=%d\n", cfg.netplayHostPort);
+	fprintf(f, "netplayJoinHost=%s\n", cfg.netplayJoinHost.c_str());
+	fprintf(f, "netplayJoinPort=%d\n", cfg.netplayJoinPort);
+	fprintf(f, "netplayPlayers=%d\n", cfg.netplayPlayers);
+	fprintf(f, "netplayDelay=%d\n", cfg.netplayDelay);
+	fprintf(f, "netplayMaxRollback=%d\n", cfg.netplayMaxRollback);
+	fprintf(f, "netplayRunAhead=%d\n", cfg.netplayRunAhead);
+	fprintf(f, "netplayMixedRoms=%d\n", cfg.netplayMixedRoms ? 1 : 0);
+	fprintf(f, "netplayRemoteRom=%s\n", cfg.netplayRemoteRom.c_str());
+	fprintf(f, "netplayRequestedSlot=%d\n", cfg.netplayRequestedSlot);
+	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
+		fprintf(f, "netplaySlotRom%d=%s\n", i, cfg.netplaySlotRoms[i].c_str());
+	}
+	for (size_t i = 0; i < cfg.recentRoms.size(); ++i) {
+		fprintf(f, "recent%zu=%s\n", i, cfg.recentRoms[i].c_str());
+	}
+	fclose(f);
+}
+
+enum FileDialogKind {
+	DIALOG_ALL_ROMS = 0,
+	DIALOG_GBA_ROMS = 1,
+	DIALOG_BIOS = 2
+};
+
+static bool openFileDialog(SDL_Window* window, FileDialogKind kind, const std::string& initialDir, std::string& outPath) {
+#ifdef _WIN32
+	(void) window;
+	wchar_t fileBuf[4096] = {0};
+	std::wstring initDirW;
+	if (!initialDir.empty()) {
+		int needed = MultiByteToWideChar(CP_UTF8, 0, initialDir.c_str(), -1, nullptr, 0);
+		if (needed > 0) {
+			initDirW.resize((size_t) needed);
+			MultiByteToWideChar(CP_UTF8, 0, initialDir.c_str(), -1, &initDirW[0], needed);
+		}
+	}
+
+	OPENFILENAMEW ofn;
+	ZeroMemory(&ofn, sizeof(ofn));
+	ofn.lStructSize = sizeof(ofn);
+	ofn.lpstrFile = fileBuf;
+	ofn.nMaxFile = (DWORD) (sizeof(fileBuf) / sizeof(fileBuf[0]));
+	ofn.nFilterIndex = 1;
+	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+	if (!initDirW.empty()) {
+		ofn.lpstrInitialDir = initDirW.c_str();
+	}
+
+	if (kind == DIALOG_ALL_ROMS) {
+		ofn.lpstrFilter = L"Game Boy / GBA ROMs (*.gba;*.gb;*.gbc;*.zip;*.7z)\0*.gba;*.gb;*.gbc;*.zip;*.7z\0All Files (*.*)\0*.*\0";
+		ofn.lpstrTitle = L"Select ROM";
+	} else if (kind == DIALOG_GBA_ROMS) {
+		ofn.lpstrFilter = L"GBA ROMs (*.gba;*.zip;*.7z)\0*.gba;*.zip;*.7z\0All Files (*.*)\0*.*\0";
+		ofn.lpstrTitle = L"Select GBA ROM";
+	} else {
+		ofn.lpstrFilter = L"BIOS Files (*.bin;*.rom)\0*.bin;*.rom\0All Files (*.*)\0*.*\0";
+		ofn.lpstrTitle = L"Select BIOS File";
+	}
+
+	if (GetOpenFileNameW(&ofn)) {
+		int needed = WideCharToMultiByte(CP_UTF8, 0, fileBuf, -1, nullptr, 0, nullptr, nullptr);
+		if (needed > 0) {
+			std::string utf8((size_t) needed, '\0');
+			WideCharToMultiByte(CP_UTF8, 0, fileBuf, -1, &utf8[0], needed, nullptr, nullptr);
+			if (!utf8.empty() && utf8.back() == '\0') {
+				utf8.pop_back();
+			}
+			outPath = utf8;
+			return true;
+		}
+	}
+	return false;
+#else
+	(void) window;
+	(void) kind;
+	(void) initialDir;
+	(void) outPath;
+	return false;
+#endif
+}
+
+static void applyImGuiTheme() {
+	ImGui::StyleColorsDark();
+	ImGuiStyle& style = ImGui::GetStyle();
+	style.WindowRounding = 8.0f;
+	style.ChildRounding = 6.0f;
+	style.FrameRounding = 5.0f;
+	style.PopupRounding = 6.0f;
+	style.ScrollbarRounding = 6.0f;
+	style.GrabRounding = 4.0f;
+	style.TabRounding = 5.0f;
+	style.FramePadding = ImVec2(10.0f, 6.0f);
+	style.ItemSpacing = ImVec2(10.0f, 8.0f);
+	style.WindowPadding = ImVec2(16.0f, 14.0f);
+
+	ImVec4* c = style.Colors;
+	c[ImGuiCol_WindowBg] = ImVec4(0.09f, 0.10f, 0.13f, 1.00f);
+	c[ImGuiCol_ChildBg] = ImVec4(0.12f, 0.13f, 0.17f, 1.00f);
+	c[ImGuiCol_PopupBg] = ImVec4(0.11f, 0.12f, 0.16f, 0.98f);
+	c[ImGuiCol_Border] = ImVec4(0.24f, 0.27f, 0.35f, 0.65f);
+	c[ImGuiCol_FrameBg] = ImVec4(0.16f, 0.18f, 0.23f, 1.00f);
+	c[ImGuiCol_FrameBgHovered] = ImVec4(0.21f, 0.24f, 0.31f, 1.00f);
+	c[ImGuiCol_FrameBgActive] = ImVec4(0.25f, 0.29f, 0.38f, 1.00f);
+	c[ImGuiCol_TitleBg] = ImVec4(0.08f, 0.09f, 0.12f, 1.00f);
+	c[ImGuiCol_TitleBgActive] = ImVec4(0.12f, 0.14f, 0.19f, 1.00f);
+	c[ImGuiCol_MenuBarBg] = ImVec4(0.11f, 0.12f, 0.16f, 1.00f);
+	c[ImGuiCol_Button] = ImVec4(0.24f, 0.44f, 0.80f, 1.00f);
+	c[ImGuiCol_ButtonHovered] = ImVec4(0.31f, 0.52f, 0.90f, 1.00f);
+	c[ImGuiCol_ButtonActive] = ImVec4(0.19f, 0.37f, 0.72f, 1.00f);
+	c[ImGuiCol_Header] = ImVec4(0.24f, 0.44f, 0.80f, 0.55f);
+	c[ImGuiCol_HeaderHovered] = ImVec4(0.28f, 0.50f, 0.88f, 0.80f);
+	c[ImGuiCol_HeaderActive] = ImVec4(0.24f, 0.44f, 0.80f, 1.00f);
+	c[ImGuiCol_Tab] = ImVec4(0.14f, 0.16f, 0.21f, 1.00f);
+	c[ImGuiCol_TabHovered] = ImVec4(0.27f, 0.47f, 0.84f, 0.85f);
+	c[ImGuiCol_TabSelected] = ImVec4(0.24f, 0.44f, 0.80f, 1.00f);
+	c[ImGuiCol_CheckMark] = ImVec4(0.45f, 0.72f, 1.00f, 1.00f);
+	c[ImGuiCol_SliderGrab] = ImVec4(0.35f, 0.60f, 0.96f, 1.00f);
+	c[ImGuiCol_SliderGrabActive] = ImVec4(0.48f, 0.72f, 1.00f, 1.00f);
+}
+
+struct NetplayLaunchParams {
+	bool isHost = true;
+	std::string localRom;
+	int hostPort = 23456;
+	std::string joinHost = "127.0.0.1";
+	int joinPort = 23456;
+	int numPlayers = 2;
+	int requestedSlot = 0;
+	int inputDelay = 1;
+	int maxRollback = 6;
+	int runAheadFrames = 0;
+	std::string slotRoms[mCORE_NETPLAY_MAX_PLAYERS];
+	std::string remoteRom;
+	std::string biosPath;
+	bool useBios = true;
+};
+
+struct AppRuntime {
+	SDL_Window* window = nullptr;
+	SDL_GLContext glCtx = nullptr;
+	GLuint gameTex = 0;
+	int texW = 0;
+	int texH = 0;
+
+	UiSettings settings;
+	SessionState state = SESSION_IDLE;
+	bool running = true;
+	bool fullscreen = false;
+	bool showMenuInFullscreen = false;
+
+	struct mStandardLogger logger = {};
+	struct mSDLEvents events = {};
+	struct mSDLPlayer player = {};
+	struct mSDLAudio audio = {};
+	struct mCoreThread thread = {};
+	struct mCoreOptions baseOpts = {};
+
+	struct mCore* core = nullptr;
+	struct mCore* secondary = nullptr;
+	struct mCore* auxCores[mCORE_NETPLAY_MAX_PLAYERS] = {};
+	struct mCore* raCores[mCORE_NETPLAY_MAX_PLAYERS] = {};
+	mColor* outputBuffer = nullptr;
+	size_t outputBufferStride = 0;
+	uint32_t* uploadBuffer = nullptr;
+	unsigned gameW = 0;
+	unsigned gameH = 0;
+
+	bool isNetplay = false;
+	bool netplayCtxInit = false;
+	struct mCoreNetplayContext netplayCtx = {};
+	NetplayLaunchParams npParams;
+	Thread handshakeThread = nullptr;
+	bool handshakeThreadActive = false;
+	volatile bool handshakeAbort = false;
+	volatile bool handshakeDone = false;
+	bool handshakeOk = false;
+
+	std::string activeRomName;
+	std::string statusBanner;
+	bool statusIsError = false;
+
+	// Temporary edit buffers for ImGui inputs
+	char bufLastRom[1024] = {};
+	char bufBios[1024] = {};
+	char bufNetRom[1024] = {};
+	char bufJoinHost[256] = {};
+	char bufRemoteRom[1024] = {};
+	char bufSlotRoms[mCORE_NETPLAY_MAX_PLAYERS][1024] = {};
+
+	// Active CLI args pointer (only valid on initial launch if supplied)
+	struct mArguments* initialArgs = nullptr;
+	bool initialLaunchConsumed = false;
+};
+
+static void syncBuffersFromSettings(AppRuntime& app) {
+	snprintf(app.bufLastRom, sizeof(app.bufLastRom), "%s", app.settings.lastRom.c_str());
+	snprintf(app.bufBios, sizeof(app.bufBios), "%s", app.settings.biosPath.c_str());
+	snprintf(app.bufNetRom, sizeof(app.bufNetRom), "%s", app.settings.netplayRom.c_str());
+	snprintf(app.bufJoinHost, sizeof(app.bufJoinHost), "%s", app.settings.netplayJoinHost.c_str());
+	snprintf(app.bufRemoteRom, sizeof(app.bufRemoteRom), "%s", app.settings.netplayRemoteRom.c_str());
+	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
+		snprintf(app.bufSlotRoms[i], sizeof(app.bufSlotRoms[i]), "%s", app.settings.netplaySlotRoms[i].c_str());
+	}
+}
+
+static void syncSettingsFromBuffers(AppRuntime& app) {
+	app.settings.lastRom = trimStr(app.bufLastRom);
+	app.settings.biosPath = trimStr(app.bufBios);
+	app.settings.netplayRom = trimStr(app.bufNetRom);
+	app.settings.netplayJoinHost = trimStr(app.bufJoinHost);
+	app.settings.netplayRemoteRom = trimStr(app.bufRemoteRom);
+	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
+		app.settings.netplaySlotRoms[i] = trimStr(app.bufSlotRoms[i]);
+	}
+}
+
+static void setWindowFullscreen(AppRuntime& app, bool fs) {
+	app.fullscreen = fs;
+	app.settings.fullscreen = fs;
+	SDL_SetWindowFullscreen(app.window, fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+	app.player.fullscreen = fs;
+	if (!fs) {
+		app.showMenuInFullscreen = false;
+	}
+}
+
+static void setErrorBanner(AppRuntime& app, const std::string& msg) {
+	app.statusBanner = msg;
+	app.statusIsError = true;
+}
+
+static void setInfoBanner(AppRuntime& app, const std::string& msg) {
+	app.statusBanner = msg;
+	app.statusIsError = false;
+}
+
+static void initBaseOpts(struct mCoreOptions* opts) {
+	memset(opts, 0, sizeof(*opts));
+	opts->useBios = true;
+	opts->rewindEnable = true;
+	opts->rewindBufferCapacity = 600;
+	opts->rewindBufferInterval = 1;
+	opts->audioBuffers = 1024;
+	opts->videoSync = false;
+	opts->audioSync = true;
+	opts->volume = 0x100;
+	opts->logLevel = mLOG_WARN | mLOG_ERROR | mLOG_FATAL;
+}
+
+static void applyAudioVolume(AppRuntime& app) {
+	if (!app.core) {
+		return;
+	}
+	int vol = app.settings.muted ? 0 : (app.settings.volume * 0x100) / 100;
+	app.core->opts.volume = vol;
+	mCoreConfigSetOverrideIntValue(&app.core->config, "volume", vol);
+}
+
+static void ensureVideoBuffers(AppRuntime& app, unsigned w, unsigned h) {
+	if (w == 0 || h == 0) {
+		return;
+	}
+	if (app.outputBuffer && app.gameW == w && app.gameH == h) {
+		return;
+	}
+	free(app.outputBuffer);
+	free(app.uploadBuffer);
+	app.gameW = w;
+	app.gameH = h;
+	app.outputBufferStride = w;
+	app.outputBuffer = (mColor*) calloc((size_t) w * h, sizeof(mColor));
+	app.uploadBuffer = (uint32_t*) calloc((size_t) w * h, sizeof(uint32_t));
+
+	if (app.core) {
+		if (app.state == SESSION_RUNNING && app.thread.impl) {
+			mCoreThreadSetVideoBuffer(&app.thread, app.outputBuffer, app.outputBufferStride);
+		} else {
+			app.core->setVideoBuffer(app.core, app.outputBuffer, app.outputBufferStride);
+		}
+	}
+	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
+		if (app.auxCores[i] && app.auxCores[i] != app.core) {
+			app.auxCores[i]->setVideoBuffer(app.auxCores[i], app.outputBuffer, app.outputBufferStride);
+		}
+		if (app.raCores[i]) {
+			app.raCores[i]->setVideoBuffer(app.raCores[i], app.outputBuffer, app.outputBufferStride);
+		}
+	}
+	if (app.secondary) {
+		app.secondary->setVideoBuffer(app.secondary, app.outputBuffer, app.outputBufferStride);
+	}
+
+	glBindTexture(GL_TEXTURE_2D, app.gameTex);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei) w, (GLsizei) h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	app.texW = (int) w;
+	app.texH = (int) h;
+}
+
+static void uploadGameFrame(AppRuntime& app) {
+	if (!app.outputBuffer || !app.uploadBuffer || app.gameW == 0 || app.gameH == 0) {
+		return;
+	}
+	const size_t w = app.gameW;
+	const size_t h = app.gameH;
+	for (size_t y = 0; y < h; ++y) {
+		const mColor* src = app.outputBuffer + y * app.outputBufferStride;
+		uint32_t* dst = app.uploadBuffer + y * w;
+		for (size_t x = 0; x < w; ++x) {
+#ifdef COLOR_16_BIT
+			uint32_t c = src[x];
+			uint32_t r = M_R8(c);
+			uint32_t g = M_G8(c);
+			uint32_t b = M_B8(c);
+			dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
+#else
+			dst[x] = (uint32_t) src[x] | 0xFF000000u;
+#endif
+		}
+	}
+	glBindTexture(GL_TEXTURE_2D, app.gameTex);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei) w, (GLsizei) h, GL_RGBA, GL_UNSIGNED_BYTE, app.uploadBuffer);
+}
+
+static struct mCore* createNetplayAuxCore(AppRuntime& app, const char* romPath) {
+	struct mCore* core = mCoreFind(romPath);
+	if (!core) {
+		return nullptr;
+	}
+	if (core->platform(core) != mPLATFORM_GBA || !core->init(core)) {
+		free(core);
+		return nullptr;
+	}
+	mCoreInitConfig(core, RBGBA_PORT);
+	mCoreLoadForeignConfig(core, &app.core->config);
+	mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "cheatAutosave", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "gba.forceGbp", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "allowOpposingDirections", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "vbaBugCompat", 1);
+	mCoreConfigSetOverrideIntValue(&core->config, "frameskip", 0);
+	mCoreConfigSetOverrideValue(&core->config, "idleOptimization", "ignore");
+	mCoreLoadConfig(core);
+	if (!mCoreLoadFile(core, romPath)) {
+		mCoreConfigDeinit(&core->config);
+		core->deinit(core);
+		return nullptr;
+	}
+	core->setVideoBuffer(core, app.outputBuffer, app.outputBufferStride);
+	core->reset(core);
+	return core;
+}
+
+static void destroyAuxCore(struct mCore** corePtr) {
+	if (corePtr && *corePtr) {
+		struct mCore* core = *corePtr;
+		core->unloadROM(core);
+		mCoreConfigDeinit(&core->config);
+		core->deinit(core);
+		*corePtr = nullptr;
+	}
+}
+
+static void attachPlayerToCore(AppRuntime& app) {
+	memset(&app.player, 0, sizeof(app.player));
+	app.player.bindings = &app.core->inputMap;
+	app.player.window = app.window;
+	app.player.fullscreen = app.fullscreen;
+	mSDLInitBindingsGBA(&app.core->inputMap);
+	mSDLEventsLoadConfig(&app.events, mCoreConfigGetInput(&app.core->config));
+	mSDLAttachPlayer(&app.events, &app.player, -1);
+	mSDLPlayerLoadConfig(&app.player, mCoreConfigGetInput(&app.core->config));
+	app.core->setPeripheral(app.core, mPERIPH_RUMBLE, &app.player.rumble.d.d);
+}
+
+static void cleanupSessionCores(AppRuntime& app) {
+	if (app.netplayCtxInit) {
+		mCoreNetplayDeinit(&app.netplayCtx);
+		app.netplayCtxInit = false;
+	}
+	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
+		destroyAuxCore(&app.raCores[i]);
+		if (app.auxCores[i] && app.auxCores[i] != app.core) {
+			destroyAuxCore(&app.auxCores[i]);
+		}
+		app.auxCores[i] = nullptr;
+	}
+	if (app.secondary) {
+		app.secondary->unloadROM(app.secondary);
+		mCoreConfigDeinit(&app.secondary->config);
+		app.secondary->deinit(app.secondary);
+		app.secondary = nullptr;
+	}
+	if (app.core) {
+		app.core->unloadROM(app.core);
+		mInputMapDeinit(&app.core->inputMap);
+		mCoreConfigDeinit(&app.core->config);
+		app.core->deinit(app.core);
+		app.core = nullptr;
+	}
+	free(app.outputBuffer);
+	app.outputBuffer = nullptr;
+	free(app.uploadBuffer);
+	app.uploadBuffer = nullptr;
+	app.outputBufferStride = 0;
+	app.gameW = 0;
+	app.gameH = 0;
+}
+
+static void stopSession(AppRuntime& app, bool fromCoreExit) {
+	if (app.state == SESSION_NETPLAY_CONNECTING) {
+		app.handshakeAbort = true;
+		if (app.handshakeThreadActive) {
+			ThreadJoin(&app.handshakeThread);
+			app.handshakeThreadActive = false;
+		}
+		cleanupSessionCores(app);
+		app.isNetplay = false;
+		app.state = SESSION_IDLE;
+		SDL_SetWindowTitle(app.window, "rbGBA");
+		return;
+	}
+
+	if (app.state != SESSION_RUNNING) {
+		return;
+	}
+
+	bool crashed = mCoreThreadHasCrashed(&app.thread);
+	if (!fromCoreExit) {
+		mCoreThreadEnd(&app.thread);
+	}
+	mSDLResumeScreensaver(&app.events);
+	mSDLSetScreensaverSuspendable(&app.events, false);
+	mCoreThreadJoin(&app.thread);
+
+	mSDLPauseAudio(&app.audio);
+	mSDLDeinitAudio(&app.audio);
+	memset(&app.audio, 0, sizeof(app.audio));
+	mSDLDetachPlayer(&app.events, &app.player);
+
+	if (app.isNetplay && app.netplayCtxInit) {
+		if (app.netplayCtx.disconnected && app.netplayCtx.errorMessage[0]) {
+			setErrorBanner(app, std::string("Netplay disconnected: ") + app.netplayCtx.errorMessage);
+		} else if (fromCoreExit) {
+			setInfoBanner(app, "Netplay session ended.");
+		}
+		printf("Netplay stats: players=%d slot=%d frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu\n",
+		       app.netplayCtx.numPlayers,
+		       app.netplayCtx.localPlayer,
+		       app.netplayCtx.multi.frame,
+		       (unsigned long long) app.netplayCtx.rollbackCount,
+		       (unsigned long long) app.netplayCtx.rollbackFramesTotal,
+		       (unsigned long long) app.netplayCtx.desyncCount,
+		       (unsigned long long) app.netplayCtx.stallsCount);
+	} else if (crashed) {
+		setErrorBanner(app, "Emulation stopped because the game crashed.");
+	}
+
+	app.thread.runAheadSecondary = nullptr;
+	app.thread.netplay = nullptr;
+	memset(&app.thread, 0, sizeof(app.thread));
+
+	cleanupSessionCores(app);
+	app.isNetplay = false;
+	app.state = SESSION_IDLE;
+	app.activeRomName.clear();
+	SDL_SetWindowTitle(app.window, "rbGBA");
+}
+
+static bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struct mArguments* cliArgs) {
+	if (app.state != SESSION_IDLE) {
+		return false;
+	}
+	if (romPath.empty()) {
+		setErrorBanner(app, "Please select a ROM file first.");
+		return false;
+	}
+
+	struct mCore* core = mCoreFind(romPath.c_str());
+	if (!core) {
+		setErrorBanner(app, "Could not open ROM. Check that the file exists and is a supported GBA/GB/GBC ROM.");
+		return false;
+	}
+	if (!core->init(core)) {
+		free(core);
+		setErrorBanner(app, "Failed to initialize emulator core.");
+		return false;
+	}
+
+	app.core = core;
+	app.isNetplay = false;
+	initBaseOpts(&app.baseOpts);
+
+	unsigned baseW = 0, baseH = 0;
+	core->baseVideoSize(core, &baseW, &baseH);
+	app.baseOpts.width = (int) baseW * app.settings.windowScale;
+	app.baseOpts.height = (int) baseH * app.settings.windowScale;
+
+	mInputMapInit(&core->inputMap, &GBAInputInfo);
+	mCoreInitConfig(core, RBGBA_PORT);
+	if (cliArgs) {
+		mArgumentsApply(cliArgs, nullptr, 0, &core->config);
+	}
+	mCoreConfigSetDefaultIntValue(&core->config, "logToStdout", true);
+	mCoreConfigLoadDefaults(&core->config, &app.baseOpts);
+
+	mCoreConfigSetOverrideIntValue(&core->config, "useBios", app.settings.useBios ? 1 : 0);
+	if (!app.settings.biosPath.empty()) {
+		mCoreConfigSetOverrideValue(&core->config, "bios", app.settings.biosPath.c_str());
+	}
+	if (cliArgs && cliArgs->runAheadFrames >= 0) {
+		app.settings.runAheadFrames = std::max(0, std::min(mCORE_RUNAHEAD_MAX_FRAMES, cliArgs->runAheadFrames));
+	}
+	mCoreConfigSetOverrideIntValue(&core->config, "runAheadFrames", app.settings.runAheadFrames);
+	mCoreLoadConfig(core);
+	applyAudioVolume(app);
+
+	if (!mCoreLoadFile(core, romPath.c_str())) {
+		cleanupSessionCores(app);
+		setErrorBanner(app, "Failed to load ROM file: " + romPath);
+		return false;
+	}
+	mCoreAutoloadSave(core);
+	if (cliArgs) {
+		mArgumentsApplyFileLoads(cliArgs, core);
+	}
+
+	unsigned curW = 0, curH = 0;
+	core->currentVideoSize(core, &curW, &curH);
+	ensureVideoBuffers(app, curW, curH);
+
+	if (core->opts.runAheadFrames > 0) {
+		const char* threadedVideoVal = mCoreConfigGetValue(&core->config, "threadedVideo");
+		const char* flushScanlineVal = mCoreConfigGetValue(&core->config, "threadedVideo.flushScanline");
+		char* savedThreadedVideo = threadedVideoVal ? strdup(threadedVideoVal) : nullptr;
+		char* savedFlushScanline = flushScanlineVal ? strdup(flushScanlineVal) : nullptr;
+
+		mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
+
+		struct mCore* sec = mCoreCreate(core->platform(core));
+		if (sec && sec->init(sec)) {
+			mCoreInitConfig(sec, RBGBA_PORT);
+			mCoreLoadForeignConfig(sec, &core->config);
+			if (savedThreadedVideo) {
+				mCoreConfigSetOverrideValue(&sec->config, "threadedVideo", savedThreadedVideo);
+			}
+			if (savedFlushScanline) {
+				mCoreConfigSetOverrideValue(&sec->config, "threadedVideo.flushScanline", savedFlushScanline);
+			}
+			mCoreConfigSetOverrideIntValue(&sec->config, "cheatAutosave", 0);
+
+			if (mCoreLoadFile(sec, romPath.c_str())) {
+				if (cliArgs) {
+					mArgumentsApplyFileLoads(cliArgs, sec);
+				}
+				struct mCheatDevice* secCheats = sec->cheatDevice(sec);
+				if (secCheats) {
+					secCheats->autosave = false;
+				}
+				sec->setVideoBuffer(sec, app.outputBuffer, app.outputBufferStride);
+				sec->reset(sec);
+				app.secondary = sec;
+			} else {
+				mCoreConfigDeinit(&sec->config);
+				sec->deinit(sec);
+			}
+		} else if (sec) {
+			free(sec);
+		}
+		free(savedThreadedVideo);
+		free(savedFlushScanline);
+	}
+
+	attachPlayerToCore(app);
+
+	memset(&app.thread, 0, sizeof(app.thread));
+	app.thread.core = app.core;
+	app.thread.logger.logger = &app.logger.d;
+	app.thread.runAheadSecondary = app.secondary;
+
+	if (!mCoreThreadStart(&app.thread)) {
+		mSDLDetachPlayer(&app.events, &app.player);
+		cleanupSessionCores(app);
+		setErrorBanner(app, "Could not start emulation thread.");
+		return false;
+	}
+
+	memset(&app.audio, 0, sizeof(app.audio));
+	app.audio.samples = app.core->opts.audioBuffers;
+	app.audio.sampleRate = 44100;
+	if (!mSDLInitAudio(&app.audio, &app.thread)) {
+		mCoreThreadEnd(&app.thread);
+		mCoreThreadJoin(&app.thread);
+		mSDLDetachPlayer(&app.events, &app.player);
+		cleanupSessionCores(app);
+		setErrorBanner(app, "Could not initialize SDL audio.");
+		return false;
+	}
+	if (app.settings.muted) {
+		mSDLPauseAudio(&app.audio);
+	}
+
+	if (cliArgs && cliArgs->savestate) {
+		struct VFile* state = VFileOpen(cliArgs->savestate, O_RDONLY);
+		if (state) {
+			mCoreLoadStateNamed(app.core, state, SAVESTATE_RTC);
+			mCoreThreadRunAheadMarkDirty(&app.thread);
+			state->close(state);
+		}
+	}
+
+	mSDLSetScreensaverSuspendable(&app.events, app.core->opts.suspendScreensaver);
+	mSDLSuspendScreensaver(&app.events);
+
+	app.settings.lastRom = romPath;
+	addRecentRom(app.settings, romPath);
+	saveUiSettings(app.settings);
+	syncBuffersFromSettings(app);
+
+	app.activeRomName = basenameOf(romPath);
+	std::string title = "rbGBA - " + app.activeRomName;
+	SDL_SetWindowTitle(app.window, title.c_str());
+
+	app.statusBanner.clear();
+	app.state = SESSION_RUNNING;
+	return true;
+}
+
+static THREAD_ENTRY netplayHandshakeWorker(void* param) {
+	AppRuntime* app = (AppRuntime*) param;
+	const NetplayLaunchParams& p = app->npParams;
+
+	struct mCore* core = mCoreFind(p.localRom.c_str());
+	if (!core) {
+		snprintf(app->netplayCtx.errorMessage, sizeof(app->netplayCtx.errorMessage),
+		         "Netplay requires a valid GBA ROM file.");
+		app->handshakeOk = false;
+		app->handshakeDone = true;
+		THREAD_EXIT(0);
+	}
+	if (core->platform(core) != mPLATFORM_GBA || !core->init(core)) {
+		free(core);
+		snprintf(app->netplayCtx.errorMessage, sizeof(app->netplayCtx.errorMessage),
+		         "Netplay requires a valid GBA ROM file.");
+		app->handshakeOk = false;
+		app->handshakeDone = true;
+		THREAD_EXIT(0);
+	}
+
+	app->core = core;
+	initBaseOpts(&app->baseOpts);
+	mInputMapInit(&core->inputMap, &GBAInputInfo);
+	mCoreInitConfig(core, RBGBA_PORT);
+	mCoreConfigSetDefaultIntValue(&core->config, "logToStdout", true);
+	mCoreConfigLoadDefaults(&core->config, &app->baseOpts);
+
+	mCoreConfigSetOverrideIntValue(&core->config, "useBios", p.useBios ? 1 : 0);
+	if (!p.biosPath.empty()) {
+		mCoreConfigSetOverrideValue(&core->config, "bios", p.biosPath.c_str());
+	}
+	mCoreConfigSetOverrideIntValue(&core->config, "rewindEnable", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "runAheadFrames", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "cheatAutosave", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "gba.forceGbp", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "allowOpposingDirections", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "vbaBugCompat", 1);
+	mCoreConfigSetOverrideIntValue(&core->config, "frameskip", 0);
+	mCoreConfigSetOverrideValue(&core->config, "idleOptimization", "ignore");
+	mCoreLoadConfig(core);
+	applyAudioVolume(*app);
+
+	if (!mCoreLoadFile(core, p.localRom.c_str())) {
+		snprintf(app->netplayCtx.errorMessage, sizeof(app->netplayCtx.errorMessage),
+		         "Failed to load GBA ROM: %s", p.localRom.c_str());
+		app->handshakeOk = false;
+		app->handshakeDone = true;
+		THREAD_EXIT(0);
+	}
+	mCoreAutoloadSave(core);
+	core->reset(core);
+
+	unsigned curW = 0, curH = 0;
+	core->currentVideoSize(core, &curW, &curH);
+	app->gameW = curW;
+	app->gameH = curH;
+	app->outputBufferStride = curW;
+	app->outputBuffer = (mColor*) calloc((size_t) curW * curH, sizeof(mColor));
+	app->uploadBuffer = (uint32_t*) calloc((size_t) curW * curH, sizeof(uint32_t));
+	core->setVideoBuffer(core, app->outputBuffer, app->outputBufferStride);
+
+	struct mCoreNetplayConfig npCfg;
+	mCoreNetplayConfigInit(&npCfg);
+	if (p.isHost) {
+		npCfg.role = mNETPLAY_ROLE_HOST;
+		npCfg.hostPort = p.hostPort;
+		npCfg.numPlayers = p.numPlayers;
+		npCfg.timeoutMs = 120000;
+	} else {
+		npCfg.role = mNETPLAY_ROLE_CLIENT;
+		snprintf(npCfg.joinHost, sizeof(npCfg.joinHost), "%s", p.joinHost.c_str());
+		npCfg.joinPort = p.joinPort;
+		if (p.requestedSlot >= 1) {
+			npCfg.requestedSlot = p.requestedSlot;
+		}
+	}
+	npCfg.inputDelay = p.inputDelay;
+	npCfg.maxRollback = p.maxRollback;
+	npCfg.runAheadFrames = p.runAheadFrames;
+
+	if (!mCoreNetplayInit(&app->netplayCtx, &npCfg)) {
+		app->handshakeOk = false;
+		app->handshakeDone = true;
+		THREAD_EXIT(0);
+	}
+	app->netplayCtxInit = true;
+
+	const char* slotPaths[mCORE_NETPLAY_MAX_PLAYERS] = {};
+	for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
+		if (!p.slotRoms[s].empty()) {
+			slotPaths[s] = p.slotRoms[s].c_str();
+		} else if (s == 1 && !p.remoteRom.empty()) {
+			slotPaths[s] = p.remoteRom.c_str();
+		} else {
+			slotPaths[s] = p.localRom.c_str();
+		}
+	}
+
+	if (p.isHost) {
+		app->auxCores[0] = core;
+		for (int s = 1; s < app->netplayCtx.config.numPlayers; ++s) {
+			app->auxCores[s] = createNetplayAuxCore(*app, slotPaths[s]);
+			if (!app->auxCores[s]) {
+				snprintf(app->netplayCtx.errorMessage, sizeof(app->netplayCtx.errorMessage),
+				         "Could not load slot %d ROM: %s", s + 1, slotPaths[s]);
+				app->handshakeOk = false;
+				app->handshakeDone = true;
+				THREAD_EXIT(0);
+			}
+		}
+		if (!mCoreNetplayHandshakeLobby(&app->netplayCtx, core, app->auxCores, nullptr, &app->handshakeAbort) ||
+		    !mCoreNetplayHandshakeSync(&app->netplayCtx, app->auxCores, &app->handshakeAbort)) {
+			app->handshakeOk = false;
+			app->handshakeDone = true;
+			THREAD_EXIT(0);
+		}
+	} else {
+		if (!mCoreNetplayHandshakeLobby(&app->netplayCtx, core, nullptr, nullptr, &app->handshakeAbort)) {
+			app->handshakeOk = false;
+			app->handshakeDone = true;
+			THREAD_EXIT(0);
+		}
+		for (int s = 0; s < app->netplayCtx.numPlayers; ++s) {
+			if (s == app->netplayCtx.localPlayer) {
+				app->auxCores[s] = core;
+			} else {
+				const char* path = (s == 0 && p.slotRoms[0].empty() && !p.remoteRom.empty())
+				    ? p.remoteRom.c_str()
+				    : slotPaths[s];
+				app->auxCores[s] = createNetplayAuxCore(*app, path);
+				if (!app->auxCores[s]) {
+					snprintf(app->netplayCtx.errorMessage, sizeof(app->netplayCtx.errorMessage),
+					         "Could not load slot %d ROM: %s", s + 1, path);
+					app->handshakeOk = false;
+					app->handshakeDone = true;
+					THREAD_EXIT(0);
+				}
+			}
+		}
+		if (!mCoreNetplayHandshakeSync(&app->netplayCtx, app->auxCores, &app->handshakeAbort)) {
+			app->handshakeOk = false;
+			app->handshakeDone = true;
+			THREAD_EXIT(0);
+		}
+	}
+
+	if (npCfg.runAheadFrames > 0) {
+		bool raOk = true;
+		for (int s = 0; s < app->netplayCtx.numPlayers; ++s) {
+			const char* path = (s == app->netplayCtx.localPlayer)
+			    ? p.localRom.c_str()
+			    : ((!p.isHost && s == 0 && p.slotRoms[0].empty() && !p.remoteRom.empty())
+			           ? p.remoteRom.c_str()
+			           : slotPaths[s]);
+			app->raCores[s] = createNetplayAuxCore(*app, path);
+			if (!app->raCores[s]) {
+				raOk = false;
+				break;
+			}
+		}
+		if (!raOk || !mCoreNetplayAttachRunAheadMulti(&app->netplayCtx, app->raCores, true)) {
+			for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
+				destroyAuxCore(&app->raCores[s]);
+			}
+		}
+	}
+
+	app->handshakeOk = true;
+	app->handshakeDone = true;
+	THREAD_EXIT(0);
+}
+
+static bool startNetplay(AppRuntime& app, const NetplayLaunchParams& params) {
+	if (app.state != SESSION_IDLE) {
+		return false;
+	}
+	if (params.localRom.empty()) {
+		setErrorBanner(app, "Please select a GBA ROM file for netplay.");
+		return false;
+	}
+	struct mCore* probe = mCoreFind(params.localRom.c_str());
+	if (!probe || probe->platform(probe) != mPLATFORM_GBA) {
+		free(probe);
+		setErrorBanner(app, "Netplay currently supports GBA ROMs only.");
+		return false;
+	}
+	free(probe);
+
+	if (params.isHost && (params.hostPort < 1 || params.hostPort > 65535)) {
+		setErrorBanner(app, "Host UDP port must be between 1 and 65535.");
+		return false;
+	}
+	if (!params.isHost && (params.joinHost.empty() || params.joinPort < 1 || params.joinPort > 65535)) {
+		setErrorBanner(app, "Please enter a valid host IP/address and UDP port.");
+		return false;
+	}
+
+	app.npParams = params;
+	app.isNetplay = true;
+	memset(&app.netplayCtx, 0, sizeof(app.netplayCtx));
+	app.netplayCtxInit = false;
+	app.handshakeAbort = false;
+	app.handshakeDone = false;
+	app.handshakeOk = false;
+
+	app.settings.netplayRom = params.localRom;
+	addRecentRom(app.settings, params.localRom);
+	saveUiSettings(app.settings);
+	syncBuffersFromSettings(app);
+
+	app.statusBanner.clear();
+	app.state = SESSION_NETPLAY_CONNECTING;
+
+	if (ThreadCreate(&app.handshakeThread, netplayHandshakeWorker, &app) != 0) {
+		app.state = SESSION_IDLE;
+		app.isNetplay = false;
+		setErrorBanner(app, "Failed to start netplay connection thread.");
+		return false;
+	}
+	app.handshakeThreadActive = true;
+	return true;
+}
+
+static void finishNetplayHandshake(AppRuntime& app) {
+	if (!app.handshakeDone) {
+		return;
+	}
+	if (app.handshakeThreadActive) {
+		ThreadJoin(&app.handshakeThread);
+		app.handshakeThreadActive = false;
+	}
+
+	if (!app.handshakeOk) {
+		std::string err = app.netplayCtx.errorMessage[0]
+		    ? app.netplayCtx.errorMessage
+		    : "Netplay connection failed.";
+		cleanupSessionCores(app);
+		app.isNetplay = false;
+		app.state = SESSION_IDLE;
+		if (!app.handshakeAbort) {
+			setErrorBanner(app, err);
+		} else {
+			setInfoBanner(app, "Netplay connection cancelled.");
+		}
+		SDL_SetWindowTitle(app.window, "rbGBA");
+		return;
+	}
+
+	// Ensure GL texture matches buffer allocated on worker thread
+	if (app.gameW > 0 && app.gameH > 0) {
+		glBindTexture(GL_TEXTURE_2D, app.gameTex);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei) app.gameW, (GLsizei) app.gameH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		app.texW = (int) app.gameW;
+		app.texH = (int) app.gameH;
+	}
+
+	attachPlayerToCore(app);
+
+	memset(&app.thread, 0, sizeof(app.thread));
+	app.thread.core = app.core;
+	app.thread.logger.logger = &app.logger.d;
+	app.thread.netplay = &app.netplayCtx;
+
+	if (!mCoreThreadStart(&app.thread)) {
+		mSDLDetachPlayer(&app.events, &app.player);
+		cleanupSessionCores(app);
+		app.isNetplay = false;
+		app.state = SESSION_IDLE;
+		setErrorBanner(app, "Could not start netplay emulation thread.");
+		return;
+	}
+
+	memset(&app.audio, 0, sizeof(app.audio));
+	app.audio.samples = app.core->opts.audioBuffers;
+	app.audio.sampleRate = 44100;
+	if (!mSDLInitAudio(&app.audio, &app.thread)) {
+		mCoreThreadEnd(&app.thread);
+		mCoreThreadJoin(&app.thread);
+		mSDLDetachPlayer(&app.events, &app.player);
+		cleanupSessionCores(app);
+		app.isNetplay = false;
+		app.state = SESSION_IDLE;
+		setErrorBanner(app, "Could not initialize SDL audio.");
+		return;
+	}
+	if (app.settings.muted) {
+		mSDLPauseAudio(&app.audio);
+	}
+
+	mSDLSetScreensaverSuspendable(&app.events, app.core->opts.suspendScreensaver);
+	mSDLSuspendScreensaver(&app.events);
+
+	app.activeRomName = basenameOf(app.npParams.localRom);
+	char title[512];
+	snprintf(title, sizeof(title), "rbGBA - Netplay P%d/%d - %s",
+	         app.netplayCtx.localPlayer + 1,
+	         app.netplayCtx.numPlayers,
+	         app.activeRomName.c_str());
+	SDL_SetWindowTitle(app.window, title);
+
+	app.state = SESSION_RUNNING;
+}
+
+static void renderBanner(AppRuntime& app) {
+	if (app.statusBanner.empty()) {
+		return;
+	}
+	ImVec4 bg = app.statusIsError ? ImVec4(0.45f, 0.14f, 0.14f, 0.90f) : ImVec4(0.14f, 0.28f, 0.45f, 0.90f);
+	ImGui::PushStyleColor(ImGuiCol_ChildBg, bg);
+	ImGui::BeginChild("StatusBanner", ImVec2(-1, 38), ImGuiChildFlags_Border);
+	ImGui::AlignTextToFramePadding();
+	ImGui::TextWrapped("%s", app.statusBanner.c_str());
+	ImGui::SameLine(ImGui::GetContentRegionAvail().x - 24);
+	if (ImGui::SmallButton("X")) {
+		app.statusBanner.clear();
+	}
+	ImGui::EndChild();
+	ImGui::PopStyleColor();
+	ImGui::Spacing();
+}
+
+static void renderSinglePlayerTab(AppRuntime& app) {
+	ImGui::TextUnformatted("ROM File (GBA / GB / GBC)");
+	ImGui::SetNextItemWidth(-105);
+	ImGui::InputText("##lastRom", app.bufLastRom, sizeof(app.bufLastRom));
+	ImGui::SameLine();
+	if (ImGui::Button("Browse...##spRom", ImVec2(95, 0))) {
+		std::string picked;
+		if (openFileDialog(app.window, DIALOG_ALL_ROMS, app.settings.lastRomDir, picked)) {
+			snprintf(app.bufLastRom, sizeof(app.bufLastRom), "%s", picked.c_str());
+			app.settings.lastRom = picked;
+		}
+	}
+	ImGui::TextDisabled("Tip: You can also drag and drop a ROM file onto this window.");
+
+	ImGui::Spacing();
+	ImGui::Separator();
+	ImGui::Spacing();
+
+	ImGui::SliderInt("Run-Ahead Frames", &app.settings.runAheadFrames, 0, mCORE_RUNAHEAD_MAX_FRAMES, "%d frames");
+	ImGui::TextDisabled("0 = disabled. 1-4 frames reduces input latency on GBA & GB/GBC.");
+
+	ImGui::Spacing();
+	ImGui::Checkbox("Use External BIOS", &app.settings.useBios);
+	if (app.settings.useBios) {
+		ImGui::SetNextItemWidth(-105);
+		ImGui::InputText("##biosPath", app.bufBios, sizeof(app.bufBios));
+		ImGui::SameLine();
+		if (ImGui::Button("Browse...##bios", ImVec2(95, 0))) {
+			std::string picked;
+			if (openFileDialog(app.window, DIALOG_BIOS, app.settings.lastRomDir, picked)) {
+				snprintf(app.bufBios, sizeof(app.bufBios), "%s", picked.c_str());
+				app.settings.biosPath = picked;
+			}
+		}
+	}
+
+	ImGui::Spacing();
+	if (!app.settings.recentRoms.empty()) {
+		ImGui::TextUnformatted("Recent ROMs");
+		ImGui::BeginChild("RecentList", ImVec2(-1, 130), ImGuiChildFlags_Border);
+		for (size_t i = 0; i < app.settings.recentRoms.size(); ++i) {
+			const std::string& r = app.settings.recentRoms[i];
+			std::string label = basenameOf(r) + "##rec" + std::to_string(i);
+			if (ImGui::Selectable(label.c_str(), app.settings.lastRom == r, ImGuiSelectableFlags_AllowDoubleClick)) {
+				snprintf(app.bufLastRom, sizeof(app.bufLastRom), "%s", r.c_str());
+				app.settings.lastRom = r;
+				if (ImGui::IsMouseDoubleClicked(0)) {
+					syncSettingsFromBuffers(app);
+					startSinglePlayer(app, app.settings.lastRom, nullptr);
+				}
+			}
+			if (ImGui::IsItemHovered()) {
+				ImGui::SetTooltip("%s", r.c_str());
+			}
+		}
+		ImGui::EndChild();
+	}
+
+	ImGui::Spacing();
+	if (ImGui::Button("Play Single Player", ImVec2(200, 38))) {
+		syncSettingsFromBuffers(app);
+		startSinglePlayer(app, app.settings.lastRom, nullptr);
+	}
+}
+
+static void renderNetplayTab(AppRuntime& app) {
+	ImGui::TextUnformatted("Role");
+	ImGui::RadioButton("Host Game", &app.settings.netplayMode, 0);
+	ImGui::SameLine();
+	ImGui::RadioButton("Join Game", &app.settings.netplayMode, 1);
+
+	ImGui::Spacing();
+	ImGui::TextUnformatted("Your GBA ROM");
+	ImGui::SetNextItemWidth(-105);
+	ImGui::InputText("##netRom", app.bufNetRom, sizeof(app.bufNetRom));
+	ImGui::SameLine();
+	if (ImGui::Button("Browse...##npRom", ImVec2(95, 0))) {
+		std::string picked;
+		if (openFileDialog(app.window, DIALOG_GBA_ROMS, app.settings.lastRomDir, picked)) {
+			snprintf(app.bufNetRom, sizeof(app.bufNetRom), "%s", picked.c_str());
+			app.settings.netplayRom = picked;
+		}
+	}
+
+	ImGui::Spacing();
+	if (app.settings.netplayMode == 0) {
+		ImGui::InputInt("UDP Port##hostPort", &app.settings.netplayHostPort);
+		app.settings.netplayHostPort = std::max(1, std::min(65535, app.settings.netplayHostPort));
+		ImGui::SliderInt("Players", &app.settings.netplayPlayers, 2, mCORE_NETPLAY_MAX_PLAYERS, "%d players");
+	} else {
+		ImGui::InputText("Host IP / Address", app.bufJoinHost, sizeof(app.bufJoinHost));
+		ImGui::InputInt("UDP Port##joinPort", &app.settings.netplayJoinPort);
+		app.settings.netplayJoinPort = std::max(1, std::min(65535, app.settings.netplayJoinPort));
+	}
+
+	ImGui::Spacing();
+	ImGui::Separator();
+	ImGui::Spacing();
+
+	ImGui::SliderInt("Input Delay", &app.settings.netplayDelay, 0, 6, "%d frames");
+	ImGui::SliderInt("Max Rollback", &app.settings.netplayMaxRollback, 1, mCORE_NETPLAY_MAX_ROLLBACK, "%d frames");
+	ImGui::SliderInt("Netplay Run-Ahead", &app.settings.netplayRunAhead, 0, mCORE_NETPLAY_MAX_RUN_AHEAD, "%d frames");
+	ImGui::TextDisabled("Shadow run-ahead uses 2xN GBA cores on a dedicated thread.");
+
+	ImGui::Spacing();
+	ImGui::Checkbox("Paired / Mixed ROMs per Slot", &app.settings.netplayMixedRoms);
+	if (app.settings.netplayMixedRoms) {
+		ImGui::BeginChild("MixedRomsBox", ImVec2(-1, 155), ImGuiChildFlags_Border);
+		if (app.settings.netplayMode == 1) {
+			const char* slotItems[] = { "Auto (match ROM)", "Slot 2 (P2)", "Slot 3 (P3)", "Slot 4 (P4)" };
+			ImGui::Combo("Requested Slot", &app.settings.netplayRequestedSlot, slotItems, 4);
+		}
+		ImGui::TextUnformatted("2P Remote ROM (optional shorthand):");
+		ImGui::SetNextItemWidth(-105);
+		ImGui::InputText("##remoteRom", app.bufRemoteRom, sizeof(app.bufRemoteRom));
+		ImGui::SameLine();
+		if (ImGui::Button("Browse##remRom", ImVec2(95, 0))) {
+			std::string picked;
+			if (openFileDialog(app.window, DIALOG_GBA_ROMS, app.settings.lastRomDir, picked)) {
+				snprintf(app.bufRemoteRom, sizeof(app.bufRemoteRom), "%s", picked.c_str());
+				app.settings.netplayRemoteRom = picked;
+			}
+		}
+		for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
+			char label[32];
+			snprintf(label, sizeof(label), "Slot %d ROM", s + 1);
+			ImGui::SetNextItemWidth(-105);
+			ImGui::InputText(label, app.bufSlotRoms[s], sizeof(app.bufSlotRoms[s]));
+			ImGui::SameLine();
+			char btn[32];
+			snprintf(btn, sizeof(btn), "Browse##s%d", s);
+			if (ImGui::Button(btn, ImVec2(95, 0))) {
+				std::string picked;
+				if (openFileDialog(app.window, DIALOG_GBA_ROMS, app.settings.lastRomDir, picked)) {
+					snprintf(app.bufSlotRoms[s], sizeof(app.bufSlotRoms[s]), "%s", picked.c_str());
+					app.settings.netplaySlotRoms[s] = picked;
+				}
+			}
+		}
+		ImGui::EndChild();
+	}
+
+	ImGui::Spacing();
+	const char* actionLabel = (app.settings.netplayMode == 0) ? "Host Session" : "Join Session";
+	if (ImGui::Button(actionLabel, ImVec2(200, 38))) {
+		syncSettingsFromBuffers(app);
+		NetplayLaunchParams p;
+		p.isHost = (app.settings.netplayMode == 0);
+		p.localRom = app.settings.netplayRom;
+		p.hostPort = app.settings.netplayHostPort;
+		p.joinHost = app.settings.netplayJoinHost;
+		p.joinPort = app.settings.netplayJoinPort;
+		p.numPlayers = app.settings.netplayPlayers;
+		p.requestedSlot = app.settings.netplayRequestedSlot;
+		p.inputDelay = app.settings.netplayDelay;
+		p.maxRollback = app.settings.netplayMaxRollback;
+		p.runAheadFrames = app.settings.netplayRunAhead;
+		p.biosPath = app.settings.biosPath;
+		p.useBios = app.settings.useBios;
+		if (app.settings.netplayMixedRoms) {
+			p.remoteRom = app.settings.netplayRemoteRom;
+			for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
+				p.slotRoms[s] = app.settings.netplaySlotRoms[s];
+			}
+		}
+		startNetplay(app, p);
+	}
+}
+
+static void renderSettingsTab(AppRuntime& app) {
+	ImGui::TextUnformatted("Display");
+	ImGui::Checkbox("Lock Aspect Ratio", &app.settings.lockAspectRatio);
+	ImGui::Checkbox("Integer Scaling", &app.settings.integerScaling);
+	ImGui::Checkbox("Bilinear Filtering (Linear vs Nearest)", &app.settings.linearFilter);
+	ImGui::Checkbox("Show In-Game HUD Overlay (F3)", &app.settings.showHud);
+
+	ImGui::Spacing();
+	ImGui::Separator();
+	ImGui::Spacing();
+	ImGui::TextUnformatted("Audio");
+	ImGui::Checkbox("Mute Audio", &app.settings.muted);
+	if (ImGui::SliderInt("Volume", &app.settings.volume, 0, 100, "%d%%")) {
+		applyAudioVolume(app);
+	}
+
+	ImGui::Spacing();
+	ImGui::Separator();
+	ImGui::Spacing();
+	ImGui::TextUnformatted("Default Controls");
+	ImGui::BulletText("D-Pad: Arrow Keys");
+	ImGui::BulletText("A / B: X / Z");
+	ImGui::BulletText("L / R: A / S");
+	ImGui::BulletText("Start / Select: Enter / Backspace");
+	ImGui::BulletText("Fullscreen: Alt+Enter | HUD: F3 | Fullscreen Menu: F1");
+
+	ImGui::Spacing();
+	if (ImGui::Button("Save Settings")) {
+		syncSettingsFromBuffers(app);
+		saveUiSettings(app.settings);
+		setInfoBanner(app, "Settings saved.");
+	}
+}
+
+static void renderMainMenuBar(AppRuntime& app) {
+	if (!ImGui::BeginMainMenuBar()) {
+		return;
+	}
+	if (ImGui::BeginMenu("File")) {
+		if (app.state == SESSION_IDLE) {
+			if (ImGui::MenuItem("Open & Play ROM...")) {
+				std::string picked;
+				if (openFileDialog(app.window, DIALOG_ALL_ROMS, app.settings.lastRomDir, picked)) {
+					snprintf(app.bufLastRom, sizeof(app.bufLastRom), "%s", picked.c_str());
+					app.settings.lastRom = picked;
+					startSinglePlayer(app, picked, nullptr);
+				}
+			}
+		} else if (app.state == SESSION_RUNNING) {
+			if (ImGui::MenuItem("Reset Game", nullptr, false, !app.isNetplay)) {
+				mCoreThreadReset(&app.thread);
+			}
+			if (ImGui::MenuItem(app.isNetplay ? "Disconnect & Return to Launcher" : "Stop & Return to Launcher")) {
+				stopSession(app, false);
+			}
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("Exit", "Alt+F4")) {
+			app.running = false;
+		}
+		ImGui::EndMenu();
+	}
+
+	if (app.state == SESSION_RUNNING && ImGui::BeginMenu("Emulation")) {
+		bool paused = mCoreThreadIsPaused(&app.thread);
+		if (ImGui::MenuItem(paused ? "Resume" : "Pause", nullptr, paused, !app.isNetplay)) {
+			mCoreThreadTogglePause(&app.thread);
+		}
+		if (ImGui::BeginMenu("Run-Ahead")) {
+			if (app.isNetplay) {
+				ImGui::MenuItem("Configured at netplay launch", nullptr, false, false);
+			} else {
+				for (int f = 0; f <= mCORE_RUNAHEAD_MAX_FRAMES; ++f) {
+					char lbl[32];
+					snprintf(lbl, sizeof(lbl), f == 0 ? "Off (0 frames)" : "%d frames", f);
+					if (ImGui::MenuItem(lbl, nullptr, app.settings.runAheadFrames == f)) {
+						app.settings.runAheadFrames = f;
+						saveUiSettings(app.settings);
+					}
+				}
+			}
+			ImGui::EndMenu();
+		}
+		ImGui::EndMenu();
+	}
+
+	if (ImGui::BeginMenu("Video")) {
+		bool fs = app.fullscreen;
+		if (ImGui::MenuItem("Fullscreen", "Alt+Enter", &fs)) {
+			setWindowFullscreen(app, fs);
+			saveUiSettings(app.settings);
+		}
+		if (ImGui::MenuItem("Lock Aspect Ratio", nullptr, &app.settings.lockAspectRatio)) {
+			saveUiSettings(app.settings);
+		}
+		if (ImGui::MenuItem("Integer Scaling", nullptr, &app.settings.integerScaling)) {
+			saveUiSettings(app.settings);
+		}
+		if (ImGui::MenuItem("Bilinear Filtering", nullptr, &app.settings.linearFilter)) {
+			saveUiSettings(app.settings);
+		}
+		if (ImGui::MenuItem("Show HUD Overlay", "F3", &app.settings.showHud)) {
+			saveUiSettings(app.settings);
+		}
+		ImGui::EndMenu();
+	}
+
+	if (ImGui::BeginMenu("Audio")) {
+		if (ImGui::MenuItem("Mute", nullptr, &app.settings.muted)) {
+			if (app.state == SESSION_RUNNING) {
+				if (app.settings.muted) {
+					mSDLPauseAudio(&app.audio);
+				} else {
+					mSDLResumeAudio(&app.audio);
+				}
+				applyAudioVolume(app);
+			}
+			saveUiSettings(app.settings);
+		}
+		int vol = app.settings.volume;
+		if (ImGui::SliderInt("Volume", &vol, 0, 100, "%d%%")) {
+			app.settings.volume = vol;
+			applyAudioVolume(app);
+			saveUiSettings(app.settings);
+		}
+		ImGui::EndMenu();
+	}
+
+	ImGui::EndMainMenuBar();
+}
+
+static void renderLauncher(AppRuntime& app) {
+	const ImGuiViewport* vp = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos(vp->WorkPos);
+	ImGui::SetNextWindowSize(vp->WorkSize);
+	ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
+
+	ImGui::Begin("Launcher", nullptr, flags);
+
+	ImGui::TextColored(ImVec4(0.45f, 0.72f, 1.0f, 1.0f), "rbGBA");
+	ImGui::SameLine();
+	ImGui::TextDisabled("GBA / GB / GBC Emulator with Rollback Netplay & Run-Ahead (based on mGBA %s)", projectVersion);
+	ImGui::Separator();
+	ImGui::Spacing();
+
+	renderBanner(app);
+
+	if (ImGui::BeginTabBar("MainTabs")) {
+		if (ImGui::BeginTabItem("Single Player")) {
+			ImGui::Spacing();
+			renderSinglePlayerTab(app);
+			ImGui::EndTabItem();
+		}
+		if (ImGui::BeginTabItem("Netplay (2-4P GBA)")) {
+			ImGui::Spacing();
+			renderNetplayTab(app);
+			ImGui::EndTabItem();
+		}
+		if (ImGui::BeginTabItem("Settings")) {
+			ImGui::Spacing();
+			renderSettingsTab(app);
+			ImGui::EndTabItem();
+		}
+		ImGui::EndTabBar();
+	}
+
+	ImGui::End();
+}
+
+static void renderLobbyModal(AppRuntime& app) {
+	const ImGuiViewport* vp = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+	ImGui::SetNextWindowSize(ImVec2(460, 0));
+	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+
+	ImGui::Begin("Netplay Lobby", nullptr, flags);
+
+	if (app.npParams.isHost) {
+		ImGui::Text("Hosting %dP GBA Netplay on UDP port %d", app.npParams.numPlayers, app.npParams.hostPort);
+	} else {
+		ImGui::Text("Connecting to %s:%d...", app.npParams.joinHost.c_str(), app.npParams.joinPort);
+	}
+	ImGui::Separator();
+	ImGui::Spacing();
+
+	int stage = app.netplayCtx.lobbyStage;
+	int count = app.netplayCtx.lobbyConnectedCount;
+	uint8_t mask = app.netplayCtx.lobbyConnectedMask;
+	int total = app.npParams.isHost ? app.npParams.numPlayers : (app.netplayCtx.numPlayers > 0 ? app.netplayCtx.numPlayers : 2);
+
+	const char* stageText = "Initializing...";
+	if (stage == 1) {
+		stageText = app.npParams.isHost ? "Waiting for players to join..." : "Joining lobby...";
+	} else if (stage == 2) {
+		stageText = "Synchronizing save files & starting lockstep...";
+	} else if (stage == 3) {
+		stageText = "Ready! Starting game...";
+	}
+	ImGui::TextUnformatted(stageText);
+	ImGui::Spacing();
+
+	if (stage >= 1) {
+		ImGui::Text("Connected Players: %d / %d", count, total);
+		for (int s = 0; s < total; ++s) {
+			bool connected = (mask & (1u << s)) != 0;
+			ImGui::TextColored(connected ? ImVec4(0.35f, 0.90f, 0.45f, 1.0f) : ImVec4(0.60f, 0.62f, 0.68f, 1.0f),
+			                   "  Player %d: %s", s + 1, connected ? "Connected" : "Waiting...");
+		}
+	}
+
+	ImGui::Spacing();
+	if (ImGui::Button("Cancel", ImVec2(120, 32))) {
+		app.handshakeAbort = true;
+	}
+	ImGui::End();
+}
+
+static void renderGameView(AppRuntime& app) {
+	const ImGuiViewport* vp = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos(vp->WorkPos);
+	ImGui::SetNextWindowSize(vp->WorkSize);
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+	ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
+
+	ImGui::Begin("GameViewport", nullptr, flags);
+
+	if (app.gameTex && app.texW > 0 && app.texH > 0) {
+		glBindTexture(GL_TEXTURE_2D, app.gameTex);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, app.settings.linearFilter ? GL_LINEAR : GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, app.settings.linearFilter ? GL_LINEAR : GL_NEAREST);
+
+		ImVec2 avail = ImGui::GetContentRegionAvail();
+		float drawW = avail.x;
+		float drawH = avail.y;
+		if (app.settings.integerScaling) {
+			int scaleX = std::max(1, (int) (avail.x / (float) app.texW));
+			int scaleY = std::max(1, (int) (avail.y / (float) app.texH));
+			int scale = std::min(scaleX, scaleY);
+			drawW = (float) (app.texW * scale);
+			drawH = (float) (app.texH * scale);
+		} else if (app.settings.lockAspectRatio) {
+			float scale = std::min(avail.x / (float) app.texW, avail.y / (float) app.texH);
+			drawW = (float) app.texW * scale;
+			drawH = (float) app.texH * scale;
+		}
+		float offX = std::max(0.0f, (avail.x - drawW) * 0.5f);
+		float offY = std::max(0.0f, (avail.y - drawH) * 0.5f);
+		ImGui::SetCursorPos(ImVec2(offX, offY));
+		ImGui::Image((ImTextureID) (intptr_t) app.gameTex, ImVec2(drawW, drawH));
+	}
+
+	ImGui::End();
+	ImGui::PopStyleColor();
+	ImGui::PopStyleVar(2);
+
+	if (app.settings.showHud) {
+		ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 12.0f, vp->WorkPos.y + 12.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+		ImGui::SetNextWindowBgAlpha(0.72f);
+		ImGuiWindowFlags hudFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
+		if (ImGui::Begin("HudOverlay", nullptr, hudFlags)) {
+			if (app.isNetplay) {
+				bool desynced = app.netplayCtx.desyncCount > 0;
+				ImGui::Text("P%d/%d | Frame %u | RB: %llu",
+				            app.netplayCtx.localPlayer + 1,
+				            app.netplayCtx.numPlayers,
+				            app.netplayCtx.multi.frame,
+				            (unsigned long long) app.netplayCtx.rollbackCount);
+				ImGui::SameLine();
+				if (desynced) {
+					ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "| DESYNC (%llu)", (unsigned long long) app.netplayCtx.desyncCount);
+				} else {
+					ImGui::TextColored(ImVec4(0.35f, 0.92f, 0.45f, 1.0f), "| Sync: OK");
+				}
+				if (app.netplayCtx.raInitialized) {
+					ImGui::SameLine();
+					ImGui::Text("| RA: %df", app.netplayCtx.config.runAheadFrames);
+				}
+			} else {
+				ImGui::Text("%.1f FPS", ImGui::GetIO().Framerate);
+				if (app.core && app.core->opts.runAheadFrames > 0) {
+					ImGui::SameLine();
+					ImGui::Text("| RA: %df", app.core->opts.runAheadFrames);
+				}
+				if (mCoreThreadIsPaused(&app.thread)) {
+					ImGui::SameLine();
+					ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.25f, 1.0f), "| PAUSED");
+				}
+			}
+		}
+		ImGui::End();
+	}
+}
+
+static void handleCliAutoLaunch(AppRuntime& app, struct mArguments* args, struct mGraphicsOpts* gfx) {
+	if (app.initialLaunchConsumed) {
+		return;
+	}
+	app.initialLaunchConsumed = true;
+
+	if (gfx) {
+		if (gfx->multiplier > 0) {
+			app.settings.windowScale = std::max(1, std::min(6, gfx->multiplier));
+		}
+		if (gfx->fullscreen) {
+			setWindowFullscreen(app, true);
+		}
+	}
+	if (!args || !args->fname) {
+		return;
+	}
+
+	bool useNetplay = args->netplayHostPort > 0 || args->netplayJoin != nullptr;
+	if (useNetplay) {
+		NetplayLaunchParams p;
+		p.isHost = (args->netplayHostPort > 0);
+		p.localRom = args->fname;
+		p.hostPort = args->netplayHostPort > 0 ? args->netplayHostPort : 23456;
+		if (args->netplayJoin) {
+			const char* colon = strrchr(args->netplayJoin, ':');
+			if (colon && colon > args->netplayJoin) {
+				p.joinHost.assign(args->netplayJoin, (size_t) (colon - args->netplayJoin));
+				p.joinPort = atoi(colon + 1);
+			} else {
+				p.joinHost = args->netplayJoin;
+				p.joinPort = 23456;
+			}
+		}
+		p.numPlayers = args->netplayPlayers > 0 ? std::max(2, std::min(mCORE_NETPLAY_MAX_PLAYERS, args->netplayPlayers)) : 2;
+		p.requestedSlot = args->netplaySlot >= 1 ? args->netplaySlot : 0;
+		p.inputDelay = args->netplayDelay >= 0 ? args->netplayDelay : 1;
+		p.maxRollback = args->netplayMaxRollback >= 1 ? args->netplayMaxRollback : 6;
+		p.runAheadFrames = args->runAheadFrames >= 0 ? std::max(0, std::min(mCORE_NETPLAY_MAX_RUN_AHEAD, args->runAheadFrames)) : 0;
+		if (args->bios) {
+			p.biosPath = args->bios;
+			p.useBios = true;
+		} else {
+			p.biosPath = app.settings.biosPath;
+			p.useBios = app.settings.useBios;
+		}
+		if (args->remoteRom) {
+			p.remoteRom = args->remoteRom;
+		}
+		if (args->slotRoms) {
+			std::string s(args->slotRoms);
+			size_t start = 0;
+			for (int idx = 0; idx < mCORE_NETPLAY_MAX_PLAYERS && start <= s.size(); ++idx) {
+				size_t comma = s.find(',', start);
+				if (comma == std::string::npos) {
+					p.slotRoms[idx] = s.substr(start);
+					break;
+				} else {
+					p.slotRoms[idx] = s.substr(start, comma - start);
+					start = comma + 1;
+				}
+			}
+		}
+		startNetplay(app, p);
+	} else {
+		if (args->bios) {
+			app.settings.biosPath = args->bios;
+			app.settings.useBios = true;
+			snprintf(app.bufBios, sizeof(app.bufBios), "%s", args->bios);
+		}
+		startSinglePlayer(app, args->fname, args);
+	}
+}
+
+} // namespace
+
+extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* initialGraphicsOpts) {
+	if (!SDL_OK(SDL_Init(SDL_INIT_VIDEO))) {
+		printf("Could not initialize video: %s\n", SDL_GetError());
+		return 1;
+	}
+
+	SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+	SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+	SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+
+	std::unique_ptr<AppRuntime> appPtr(new AppRuntime());
+	AppRuntime& app = *appPtr;
+	loadUiSettings(app.settings);
+	syncBuffersFromSettings(app);
+	app.initialArgs = initialArgs;
+
+	int initW = 960;
+	int initH = 640;
+	Uint32 winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+	if (initialGraphicsOpts && initialGraphicsOpts->fullscreen) {
+		winFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+		app.fullscreen = true;
+	}
+
+	app.window = SDL_CreateWindow("rbGBA", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, initW, initH, winFlags);
+	if (!app.window) {
+		printf("Could not create window: %s\n", SDL_GetError());
+		SDL_Quit();
+		return 1;
+	}
+	SDL_SetWindowMinimumSize(app.window, 640, 440);
+
+	app.glCtx = SDL_GL_CreateContext(app.window);
+	if (!app.glCtx) {
+		printf("Could not create OpenGL context: %s\n", SDL_GetError());
+		SDL_DestroyWindow(app.window);
+		SDL_Quit();
+		return 1;
+	}
+	SDL_GL_MakeCurrent(app.window, app.glCtx);
+	SDL_GL_SetSwapInterval(1);
+
+	glGenTextures(1, &app.gameTex);
+	glBindTexture(GL_TEXTURE_2D, app.gameTex);
+#ifdef GL_CLAMP_TO_EDGE
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+#else
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+#endif
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+	mStandardLoggerInit(&app.logger);
+	mLogSetDefaultLogger(&app.logger.d);
+	mSDLInitEvents(&app.events);
+	SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
+
+	IMGUI_CHECKVERSION();
+	ImGui::CreateContext();
+	ImGuiIO& io = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	applyImGuiTheme();
+
+	ImGui_ImplSDL2_InitForOpenGL(app.window, app.glCtx);
+	ImGui_ImplOpenGL2_Init();
+
+	handleCliAutoLaunch(app, initialArgs, initialGraphicsOpts);
+
+	while (app.running) {
+		SDL_Event ev;
+		while (SDL_PollEvent(&ev)) {
+			ImGui_ImplSDL2_ProcessEvent(&ev);
+
+			if (ev.type == SDL_QUIT) {
+				app.running = false;
+				break;
+			}
+
+			if (ev.type == SDL_DROPFILE && ev.drop.file) {
+				if (app.state == SESSION_IDLE) {
+					std::string dropped = ev.drop.file;
+					snprintf(app.bufLastRom, sizeof(app.bufLastRom), "%s", dropped.c_str());
+					snprintf(app.bufNetRom, sizeof(app.bufNetRom), "%s", dropped.c_str());
+					app.settings.lastRom = dropped;
+					app.settings.netplayRom = dropped;
+					setInfoBanner(app, "Loaded ROM path: " + basenameOf(dropped));
+				}
+				SDL_free(ev.drop.file);
+				continue;
+			}
+
+			if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+				SDL_Keycode sym = ev.key.keysym.sym;
+				Uint16 mod = ev.key.keysym.mod;
+				if (sym == SDLK_F3) {
+					app.settings.showHud = !app.settings.showHud;
+					saveUiSettings(app.settings);
+					continue;
+				}
+				if (sym == SDLK_F1 && app.fullscreen) {
+					app.showMenuInFullscreen = !app.showMenuInFullscreen;
+					continue;
+				}
+				if (sym == SDLK_RETURN && (mod & KMOD_ALT)) {
+					setWindowFullscreen(app, !app.fullscreen);
+					saveUiSettings(app.settings);
+					continue;
+				}
+			}
+
+			if (app.state == SESSION_RUNNING) {
+				bool uiCapturingKeyboard = io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+				if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
+					if (!uiCapturingKeyboard) {
+						mSDLHandleEvent(&app.thread, &app.player, &ev);
+					}
+				} else if (ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP ||
+				           ev.type == SDL_CONTROLLERAXISMOTION || ev.type == SDL_WINDOWEVENT) {
+					mSDLHandleEvent(&app.thread, &app.player, &ev);
+				}
+			}
+		}
+
+		if (!app.running) {
+			break;
+		}
+
+		if (app.state == SESSION_NETPLAY_CONNECTING && app.handshakeDone) {
+			finishNetplayHandshake(app);
+		}
+
+		if (app.state == SESSION_RUNNING) {
+			if (!mCoreThreadIsActive(&app.thread)) {
+				stopSession(app, true);
+			} else {
+				unsigned w = 0, h = 0;
+				app.core->currentVideoSize(app.core, &w, &h);
+				if (w != app.gameW || h != app.gameH) {
+					ensureVideoBuffers(app, w, h);
+				}
+				if (mCoreSyncWaitFrameStart(&app.thread.impl->sync)) {
+					uploadGameFrame(app);
+				}
+				mCoreSyncWaitFrameEnd(&app.thread.impl->sync);
+			}
+		}
+
+		ImGui_ImplOpenGL2_NewFrame();
+		ImGui_ImplSDL2_NewFrame();
+		ImGui::NewFrame();
+
+		if (app.state == SESSION_RUNNING) {
+			bool uiCapturing = io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+			if (uiCapturing) {
+				if (app.isNetplay) {
+					mCoreNetplaySetLocalKeys(&app.netplayCtx, 0);
+				} else if (app.core) {
+					mCoreThreadInterrupt(&app.thread);
+					app.core->setKeys(app.core, 0);
+					mCoreThreadContinue(&app.thread);
+				}
+			}
+		}
+
+		if (!app.fullscreen || app.state != SESSION_RUNNING || app.showMenuInFullscreen) {
+			renderMainMenuBar(app);
+		}
+
+		if (app.state == SESSION_IDLE) {
+			renderLauncher(app);
+		} else if (app.state == SESSION_NETPLAY_CONNECTING) {
+			renderLauncher(app);
+			renderLobbyModal(app);
+		} else if (app.state == SESSION_RUNNING) {
+			renderGameView(app);
+		}
+
+		ImGui::Render();
+		int winW = 0, winH = 0;
+		SDL_GL_GetDrawableSize(app.window, &winW, &winH);
+		glViewport(0, 0, winW, winH);
+		glClearColor(0.06f, 0.07f, 0.09f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT);
+		ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+		SDL_GL_SwapWindow(app.window);
+	}
+
+	stopSession(app, false);
+	saveUiSettings(app.settings);
+
+	ImGui_ImplOpenGL2_Shutdown();
+	ImGui_ImplSDL2_Shutdown();
+	ImGui::DestroyContext();
+
+	if (app.gameTex) {
+		glDeleteTextures(1, &app.gameTex);
+		app.gameTex = 0;
+	}
+
+	mSDLDeinitEvents(&app.events);
+	mStandardLoggerDeinit(&app.logger);
+
+	SDL_GL_DeleteContext(app.glCtx);
+	SDL_DestroyWindow(app.window);
+	SDL_Quit();
+	return 0;
+}

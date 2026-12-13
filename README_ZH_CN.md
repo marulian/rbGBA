@@ -1,16 +1,16 @@
-mGBA
-====
+rbGBA
+=====
 
-mGBA 是一个运行 Game Boy Advance 游戏的模拟器。mGBA 的目标是比众多现有的 Game Boy Advance 模拟器更快、更准确，并增加其他模拟器所缺少的功能。mGBA 还支持 Game Boy 和 Game Boy Color 游戏。
+rbGBA 是一个运行 Game Boy Advance 以及 Game Boy 和 Game Boy Color 游戏的模拟器。它基于 Jeffrey Pfau 开发的 [mGBA](https://github.com/mgba-emu/mgba)，并扩展了 **2–4 人在线 GBA 回滚联机（Rollback Netplay）**、**第二实例预运行（Run-Ahead）** 以及 **内置桌面图形界面（`rbGBA`）**。
 
-可在以下网址找到最新新闻和下载：[mgba.io](https://mgba.io/)。
-
-[![Build status](https://buildbot.mgba.io/badges/build-win32.svg)](https://buildbot.mgba.io)
-[![Translation status](https://hosted.weblate.org/widgets/mgba/-/svg-badge.svg)](https://hosted.weblate.org/engage/mgba)
-
+rbGBA 的源码和更新可在 [GitHub](https://github.com/marulian/rbGBA) 获取。原版 mGBA 项目请访问 [mgba.io](https://mgba.io/)。
 
 功能
 --------
+
+- **在线 GBA 回滚联机（2–4 人）**：基于 Direct UDP（Host-Star 输入中继、确定性锁步联机线、回滚与状态重同步、配对/非对称 ROM 与存档自动同步）。
+- **第二实例 Run-Ahead**（最多 6 帧）：在 SDL/OpenGL 前端同时支持 GBA 与 GB/GBC，并提供兼容 2–4 人联机的独立线程 Shadow Run-Ahead。
+- **内置桌面界面（`rbGBA`）**：支持 ROM 选择器与最近游戏列表、2–4 人联机创建/加入房间、实时大厅状态、游戏内菜单栏与回滚/FPS HUD 叠加显示（同时完全兼容命令行参数）。
 
 - 支持高精确的 Game Boy Advance 硬件[<sup>[1]</sup>](#missing)。
 - 支持 Game Boy/Game Boy Color 硬件。
@@ -249,20 +249,23 @@ SQLite3、libpng 以及 zlib 已包含在模拟器中，因此不需要先对这
 
 <a name="osxver">[3]</a> 仅 Qt 移植需要 10.9。应该可以在 10.7 或更早版本上构建或运行 Qt 移植，但这类操作不受官方支持。已知 SDL 移植可以在 10.5 上运行，并且可能能够在旧版本上运行。
 
-[downloads]: http://mgba.io/downloads.html
-[source]: https://github.com/mgba-emu/mgba/
+[downloads]: https://github.com/marulian/rbGBA/releases
+[source]: https://github.com/marulian/rbGBA
 
 版权
 ---------
 
-mGBA 版权 © 2013 – 2023 Jeffrey Pfau。基于 [Mozilla 公共许可证版本 2.0](https://www.mozilla.org/MPL/2.0/) 许可证分发。分发的 LICENSE 文件中提供了许可证的副本。
+rbGBA 基于 [mGBA](https://github.com/mgba-emu/mgba)（[mgba.io](https://mgba.io/)）。
 
-mGBA 包含以下第三方库：
+mGBA 版权 © 2013 – 2026 Jeffrey Pfau。基于 [Mozilla 公共许可证版本 2.0](https://www.mozilla.org/MPL/2.0/) 许可证分发。分发的 LICENSE 文件中提供了许可证的副本。rbGBA 作为衍生作品同样基于 Mozilla 公共许可证版本 2.0 分发。
+
+rbGBA（通过 mGBA）包含以下第三方库：
 
 - [inih](https://github.com/benhoyt/inih)：版权 © 2009 – 2020 Ben Hoyt，基于 BSD 3-clause 许可证使用。
 - [LZMA SDK](http://www.7-zip.org/sdk.html)：属公有领域使用。
 - [MurmurHash3](https://github.com/aappleby/smhasher)：由 Austin Appleby 实施，属公有领域使用。
 - [getopt for MSVC](https://github.com/skandhurkat/Getopt-for-Visual-Studio/)：属公有领域使用。
 - [SQLite3](https://www.sqlite.org)：属公有领域使用。
+- [Dear ImGui](https://github.com/ocornut/imgui)：版权 © 2014 – 2025 Omar Cornut，基于 MIT 许可证使用。
 
 如果您是游戏发行商，并希望获得 mGBA 用于商业用途的许可，请发送电子邮件到 [licensing@mgba.io](mailto:licensing@mgba.io) 获取更多信息。

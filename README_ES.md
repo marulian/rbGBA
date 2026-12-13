@@ -1,15 +1,16 @@
-mGBA
-====
+rbGBA
+=====
 
-mGBA es un emulador para juegos de Game Boy Advance. Su objetivo es ser más rápido y más preciso que muchos emuladores de Game Boy Advance existentes, además de añadir funciones que otros emuladores no tienen. También es compatible con juegos de Game Boy y Game Boy Color.
+rbGBA es un emulador para juegos de Game Boy Advance, así como de Game Boy y Game Boy Color. Está basado en [mGBA](https://github.com/mgba-emu/mgba) por Jeffrey Pfau y añade **multijugador en línea con rollback para GBA (2–4 jugadores)**, **Run-Ahead de segunda instancia** y una **interfaz gráfica de escritorio integrada (`rbGBA`)**.
 
-Las noticias actualizadas y las descargas se encuentran en [mgba.io](https://mgba.io/).
-
-[![Estado de la compilación](https://travis-ci.org/mgba-emu/mgba.svg?branch=master)](https://travis-ci.org/mgba-emu/mgba)
-[![Estado de la traducción](https://hosted.weblate.org/widgets/mgba/-/svg-badge.svg)](https://hosted.weblate.org/engage/mgba)
+El código fuente y las actualizaciones de rbGBA se encuentran en [GitHub](https://github.com/marulian/rbGBA). Para el proyecto original mGBA, visita [mgba.io](https://mgba.io/).
 
 Características
---------
+---------------
+
+- **Multijugador en línea con rollback para GBA (2–4 jugadores)** por UDP directo (relé de entradas Host-Star, cable de enlace determinista en lockstep, rollback y resincronización de estado, ROMs emparejadas/asimétricas y sincronización de archivos de guardado).
+- **Run-Ahead de segunda instancia** (hasta 6 cuadros) para GBA y GB/GBC en el frontend SDL/OpenGL, incluyendo shadow run-ahead en hilo dedicado compatible con netplay de 2–4 jugadores.
+- **Interfaz de escritorio integrada (`rbGBA`)**: Selector de ROMs y lista de recientes, configuración de Host/Unirse para netplay 2–4P, lobby en vivo, barra de menú y HUD de rollback/FPS (manteniendo compatibilidad total con la CLI).
 
 - Soporte de hardware Game Boy Advance altamente preciso[<sup>[1]</sup>](#missing).
 - Soporte de hardware Game Boy/Game Boy Color.
@@ -236,20 +237,23 @@ Notas a pie
 
 <a name="osxver">[3]</a> 10.9 sólo se necesita para la versión con Qt. Puede ser posible compilar o hacer funcionar la versión Qt en 10.7 o versiones más antigas, pero esto no está oficialmente soportado. La versión SDL funciona en 10.5, y puede funcionar en versiones anteriores.
 
-[downloads]: http://mgba.io/downloads.html
-[source]: https://github.com/mgba-emu/mgba/
+[downloads]: https://github.com/marulian/rbGBA/releases
+[source]: https://github.com/marulian/rbGBA
 
 Copyright
 ---------
 
-mGBA es Copyright © 2013 – 2021 Jeffrey Pfau. Es distribuído bajo la [licencia pública de Mozilla (Mozilla Public License) version 2.0](https://www.mozilla.org/MPL/2.0/). Una copia de la licencia está disponible en el archivo LICENSE.
+rbGBA está basado en [mGBA](https://github.com/mgba-emu/mgba) ([mgba.io](https://mgba.io/)).
 
-mGBA contiene las siguientes bibliotecas de terceros:
+mGBA es Copyright © 2013 – 2026 Jeffrey Pfau. Es distribuído bajo la [licencia pública de Mozilla (Mozilla Public License) version 2.0](https://www.mozilla.org/MPL/2.0/). Una copia de la licencia está disponible en el archivo LICENSE. rbGBA es una obra derivada distribuida bajo la misma licencia Mozilla Public License versión 2.0.
+
+rbGBA (a través de mGBA) contiene las siguientes bibliotecas de terceros:
 
 - [inih](https://github.com/benhoyt/inih), que es copyright © 2009 - 2020 Ben Hoyt y se utiliza bajo licencia de la cláusula 3 de BSD.
 - [LZMA SDK](http://www.7-zip.org/sdk.html), la cual está en el dominio público.
 - [MurmurHash3](https://github.com/aappleby/smhasher), implementación por Austin Appleby, la cual está en el dominio público.
 - [getopt for MSVC](https://github.com/skandhurkat/Getopt-for-Visual-Studio/), la cual está en el dominio público.
 - [SQLite3](https://www.sqlite.org), la cual está en el dominio público.
+- [Dear ImGui](https://github.com/ocornut/imgui), copyright © 2014 – 2025 Omar Cornut, utilizada bajo la licencia MIT.
 
 Si usted es un editor de juegos y desea obtener una licencia de mGBA para uso comercial, por favor envíe un correo electrónico a [licensing@mgba.io](mailto:licensing@mgba.io) para obtener más información.
