@@ -55,9 +55,7 @@ jobs:
             $v = $matches[2]
             if ([string]::IsNullOrWhiteSpace($k) -or $k.StartsWith('=')) { continue }
             if ($k -ieq 'PATH') {
-              $v -split ';' | Where-Object { $_ -ne '' } | ForEach-Object {
-                Add-Content -Path $env:GITHUB_PATH -Value $_
-              }
+              Add-Content -Path $env:GITHUB_ENV -Value "PATH=$v"
             } else {
               Add-Content -Path $env:GITHUB_ENV -Value "$k=$v"
             }
@@ -66,10 +64,13 @@ jobs:
       - name: Verify build tools
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($tool in @('cl.exe', 'ninja.exe', 'cmake.exe', 'dumpbin.exe')) {
+          foreach ($tool in @('cl.exe', 'link.exe', 'ninja.exe', 'cmake.exe', 'dumpbin.exe')) {
             $cmd = Get-Command $tool -ErrorAction SilentlyContinue
             if (-not $cmd) { throw "Required tool not found in PATH: $tool" }
             Write-Host "$tool -> $($cmd.Source)"
+          }
+          if ((Get-Command link.exe).Source -like '*\Git\*') {
+            throw "link.exe resolved to Git's GNU link instead of MSVC link.exe"
           }
           if (-not $env:VCToolsRedistDir -or -not (Test-Path $env:VCToolsRedistDir)) {
             throw "VCToolsRedistDir is not set or missing: '$env:VCToolsRedistDir'"
