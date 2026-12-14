@@ -42,6 +42,10 @@ struct InputBinding {
 	int hatDir = 0;
 	std::string deviceGuid;
 
+	InputBinding() = default;
+	InputBinding(InputBindKind k, int c, int s = 0, int h = 0, const std::string& g = std::string())
+		: kind(k), code(c), sign(s), hatDir(h), deviceGuid(g) {}
+
 	bool isBound() const {
 		return kind != BIND_NONE;
 	}

@@ -599,7 +599,7 @@ struct AppRuntime {
 	bool netplayCtxInit = false;
 	struct mCoreNetplayContext netplayCtx = {};
 	NetplayLaunchParams npParams;
-	Thread handshakeThread = nullptr;
+	Thread handshakeThread = 0;
 	bool handshakeThreadActive = false;
 	volatile bool handshakeAbort = false;
 	volatile bool handshakeDone = false;
