@@ -1,0 +1,73 @@
+id: io.github.marulian.rbGBA
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: rbGBA
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --device=all
+  - --socket=pulseaudio
+  - --share=network
+  - --filesystem=home
+  - --talk-name=org.freedesktop.ScreenSaver
+
+modules:
+  - name: sdl2
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DSDL_SHARED=ON
+      - -DSDL_STATIC=OFF
+      - -DSDL_TEST=OFF
+    sources:
+      - type: archive
+        url: https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz
+        sha256: 8b8d4aef2038533da814965220f88f77d60dfa0f32685f80ead65e501337da7f
+
+  - name: rbgba
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_QT=OFF
+      - -DBUILD_SDL=ON
+      - -DSDL_VERSION=2
+      - -DBUILD_STATIC=ON
+      - -DBUILD_SHARED=OFF
+      - -DBUILD_GL=ON
+      - -DBUILD_GLES2=ON
+      - -DBUILD_GLES3=ON
+      - -DUSE_EPOXY=ON
+      - -DUSE_ZLIB=ON
+      - -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
+      - -DZLIB_BUILD_TESTING=OFF
+      - -DUSE_MINIZIP=OFF
+      - -DUSE_LIBZIP=OFF
+      - -DUSE_PNG=OFF
+      - -DUSE_LZMA=ON
+      - -DUSE_FFMPEG=OFF
+      - -DUSE_SQLITE3=OFF
+      - -DUSE_ELF=OFF
+      - -DUSE_LUA=OFF
+      - -DUSE_JSON_C=OFF
+      - -DUSE_FREETYPE=OFF
+      - -DUSE_DISCORD_RPC=OFF
+      - -DENABLE_SCRIPTING=OFF
+      - -DENABLE_GDB_STUB=OFF
+      - -DUSE_EDITLINE=OFF
+      - -DBUILD_LTO=OFF
+    build-options:
+      no-debuginfo: true
+    post-install:
+      - install -Dm644 packaging/linux/io.github.marulian.rbGBA.desktop /app/share/applications/io.github.marulian.rbGBA.desktop
+      - install -Dm644 packaging/linux/io.github.marulian.rbGBA.metainfo.xml /app/share/metainfo/io.github.marulian.rbGBA.metainfo.xml
+      - for sz in 16 24 32 48 64 96 128 256 512; do install -Dm644 "res/mgba-${sz}.png" "/app/share/icons/hicolor/${sz}x${sz}/apps/io.github.marulian.rbGBA.png"; done
+      - install -Dm644 LICENSE /app/share/licenses/rbGBA/LICENSE
+      - install -Dm644 src/third-party/imgui/LICENSE.txt /app/share/licenses/rbGBA/imgui-LICENSE.txt
+      - install -Dm644 res/licenses/inih.txt /app/share/licenses/rbGBA/inih.txt
+      - install -Dm644 src/third-party/zlib/LICENSE /app/share/licenses/rbGBA/zlib-LICENSE.txt
+    sources:
+      - type: dir
+        path: ../../..

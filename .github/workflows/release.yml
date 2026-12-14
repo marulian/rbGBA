@@ -236,71 +236,613 @@ jobs:
             throw "Extracted rbGBA.exe --version failed with exit code $($proc.ExitCode)"
           }
 
-          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
-          Add-Content -Path $env:GITHUB_ENV -Value "ZIP_NAME=$zipName"
           Add-Content -Path $env:GITHUB_ENV -Value "ZIP_PATH=$zipPath"
-          Add-Content -Path $env:GITHUB_ENV -Value "ZIP_SHA256=$zipHash"
-          Write-Host "Packaged $zipPath (SHA256=$zipHash)"
+          Write-Host "Packaged $zipPath"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ZIP_NAME }}
+          name: rbGBA-windows-x64
           path: ${{ env.ZIP_PATH }}
           retention-days: 14
 
-      - name: Publish GitHub Release
-        if: >-
-          github.event_name != 'pull_request' &&
-          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/'))
+  build-linux-flatpak:
+    name: Linux Flatpak (x64)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Flatpak build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder appstream desktop-file-utils
+
+      - name: Validate desktop and AppStream metadata
+        run: |
+          desktop-file-validate packaging/linux/io.github.marulian.rbGBA.desktop
+          appstreamcli validate --no-net packaging/linux/io.github.marulian.rbGBA.metainfo.xml
+
+      - name: Setup Flathub runtime (Freedesktop 24.08)
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+
+      - name: Build Flatpak and bundle
+        run: |
+          set -euo pipefail
+          flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=flatpak-repo flatpak-build packaging/linux/flatpak/io.github.marulian.rbGBA.yml
+          flatpak-builder --run flatpak-build packaging/linux/flatpak/io.github.marulian.rbGBA.yml rbGBA --version
+
+          mkdir -p dist
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            BUNDLE_NAME="rbGBA-${GITHUB_REF_NAME}-linux-x64.flatpak"
+          else
+            BUNDLE_NAME="rbGBA-linux-x64.flatpak"
+          fi
+          flatpak build-bundle flatpak-repo "dist/${BUNDLE_NAME}" io.github.marulian.rbGBA
+          echo "BUNDLE_PATH=dist/${BUNDLE_NAME}" >> "$GITHUB_ENV"
+          ls -lh "dist/${BUNDLE_NAME}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rbGBA-linux-flatpak
+          path: ${{ env.BUNDLE_PATH }}
+          retention-days: 14
+
+  build-linux-tarball:
+    name: Linux Tarball (x64)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config patchelf python3-pip \
+            libgl-dev libgles2-mesa-dev libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxinerama-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libasound2-dev libpulse-dev \
+            libpipewire-0.3-dev libdbus-1-dev libudev-dev
+
+      - name: Cache Linux dependencies (SDL2 + libepoxy)
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: linux-x64-ubuntu2204-deps-sdl2-2.30.11-epoxy-d1f952c4565c
+
+      - name: Build portable SDL2 and libepoxy
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p deps
+
+          SDL_URL="https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz"
+          SDL_TAR="deps/SDL2-2.30.11.tar.gz"
+          SDL_SHA="8b8d4aef2038533da814965220f88f77d60dfa0f32685f80ead65e501337da7f"
+          curl -fsSL "$SDL_URL" -o "$SDL_TAR"
+          echo "$SDL_SHA  $SDL_TAR" | sha256sum -c -
+          tar -xzf "$SDL_TAR" -C deps
+          rm -f "$SDL_TAR"
+
+          cmake -S deps/SDL2-2.30.11 -B deps/sdl2-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/deps/sdl2" \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF \
+            -DSDL_SNDIO=OFF -DSDL_JACK=OFF -DSDL_LIBDECOR=OFF \
+            -DSDL_X11_SHARED=ON -DSDL_WAYLAND_SHARED=ON \
+            -DSDL_ALSA_SHARED=ON -DSDL_PULSEAUDIO_SHARED=ON -DSDL_PIPEWIRE_SHARED=ON
+          cmake --build deps/sdl2-build
+          cmake --install deps/sdl2-build
+          cp deps/SDL2-2.30.11/LICENSE.txt deps/sdl2/LICENSE.txt
+          rm -rf deps/sdl2-build deps/SDL2-2.30.11
+
+          python3 -m pip install --quiet meson
+          EPOXY_COMMIT="d1f952c4565c389d82fd1657153e84e050f35b27"
+          curl -fsSL "https://github.com/anholt/libepoxy/archive/${EPOXY_COMMIT}.tar.gz" -o deps/libepoxy.tar.gz
+          tar -xzf deps/libepoxy.tar.gz -C deps
+          EPOXY_SRC="$PWD/deps/libepoxy-${EPOXY_COMMIT}"
+          meson setup deps/epoxy-build "$EPOXY_SRC" \
+            -Dbuildtype=release \
+            -Dprefix="$PWD/deps/epoxy" \
+            -Dtests=false -Ddocs=false \
+            -Degl=yes -Dglx=yes -Dx11=true \
+            -Ddefault_library=shared
+          ninja -C deps/epoxy-build install
+          cp "$EPOXY_SRC/COPYING" deps/epoxy/COPYING
+          rm -rf deps/epoxy-build "$EPOXY_SRC" deps/libepoxy.tar.gz
+
+      - name: Configure and build rbGBA
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG_PATH="$PWD/deps/sdl2/lib/pkgconfig:$PWD/deps/epoxy/lib/x86_64-linux-gnu/pkgconfig:$PWD/deps/epoxy/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          EPOXY_LIBDIR="$PWD/deps/epoxy/lib"
+          if [ -d "$PWD/deps/epoxy/lib/x86_64-linux-gnu" ]; then
+            EPOXY_LIBDIR="$PWD/deps/epoxy/lib/x86_64-linux-gnu"
+          fi
+
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/deps/sdl2;$PWD/deps/epoxy" \
+            -DBUILD_QT=OFF -DBUILD_SDL=ON -DSDL_VERSION=2 \
+            -DBUILD_STATIC=ON -DBUILD_SHARED=OFF \
+            -DBUILD_GL=ON -DBUILD_GLES2=ON -DBUILD_GLES3=ON -DUSE_EPOXY=ON \
+            -DUSE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DZLIB_BUILD_TESTING=OFF \
+            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=OFF -DUSE_LZMA=ON \
+            -DUSE_FFMPEG=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LUA=OFF \
+            -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DUSE_DISCORD_RPC=OFF \
+            -DENABLE_SCRIPTING=OFF -DENABLE_GDB_STUB=OFF \
+            -DUSE_EDITLINE=OFF -DBUILD_LTO=OFF \
+            -DSDL2_INCLUDE_DIRS="$PWD/deps/sdl2/include/SDL2" \
+            -DSDL2_LIBRARIES="$PWD/deps/sdl2/lib/libSDL2-2.0.so" \
+            -DEPOXY_INCLUDE_DIRS="$PWD/deps/epoxy/include" \
+            -DEPOXY_LIBRARIES="${EPOXY_LIBDIR}/libepoxy.so" | tee cmake-config.log
+
+          grep -qE 'SDL \(2\): ON' cmake-config.log
+          grep -qE 'OpenGL support: libepoxy' cmake-config.log
+          grep -qE 'ZIP support: minizip \(included\)' cmake-config.log
+          grep -qE '7-Zip support: ON' cmake-config.log
+
+          cmake --build build --target rbGBA
+          test -x build/sdl/rbGBA
+
+      - name: Stage portable tarball and audit shared libraries
+        run: |
+          set -euo pipefail
+          STAGE="dist/rbGBA"
+          rm -rf dist
+          mkdir -p "${STAGE}/lib" "${STAGE}/licenses"
+
+          cp build/sdl/rbGBA "${STAGE}/rbGBA"
+          strip --strip-unneeded "${STAGE}/rbGBA"
+          patchelf --set-rpath '$ORIGIN/lib' "${STAGE}/rbGBA"
+
+          cp -L deps/sdl2/lib/libSDL2-2.0.so.0 "${STAGE}/lib/libSDL2-2.0.so.0"
+          strip --strip-unneeded "${STAGE}/lib/libSDL2-2.0.so.0"
+          if [ -f deps/epoxy/lib/x86_64-linux-gnu/libepoxy.so.0 ]; then
+            cp -L deps/epoxy/lib/x86_64-linux-gnu/libepoxy.so.0 "${STAGE}/lib/libepoxy.so.0"
+          else
+            cp -L deps/epoxy/lib/libepoxy.so.0 "${STAGE}/lib/libepoxy.so.0"
+          fi
+          strip --strip-unneeded "${STAGE}/lib/libepoxy.so.0"
+
+          cp packaging/linux/io.github.marulian.rbGBA.desktop "${STAGE}/"
+          cp res/mgba-256.png "${STAGE}/io.github.marulian.rbGBA.png"
+          cp README.md LICENSE "${STAGE}/"
+          cp deps/sdl2/LICENSE.txt "${STAGE}/licenses/SDL2-LICENSE.txt"
+          cp deps/epoxy/COPYING "${STAGE}/licenses/libepoxy-COPYING.txt"
+          cp src/third-party/imgui/LICENSE.txt "${STAGE}/licenses/imgui-LICENSE.txt"
+          cp res/licenses/inih.txt "${STAGE}/licenses/inih.txt"
+          cp src/third-party/zlib/LICENSE "${STAGE}/licenses/zlib-LICENSE.txt"
+
+          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
+          for bin in "${STAGE}/rbGBA" "${STAGE}/lib/libSDL2-2.0.so.0" "${STAGE}/lib/libepoxy.so.0"; do
+            echo "Auditing $bin:"
+            ldd "$bin"
+            while read -r line; do
+              lib=$(echo "$line" | awk '{print $1}' | xargs basename)
+              if [ -z "$lib" ]; then continue; fi
+              if echo "$line" | grep -q "not found"; then
+                echo "Missing library in $bin: $line"
+                exit 1
+              fi
+              if ! echo "$lib" | grep -qE "$ALLOWED_RE"; then
+                echo "Unexpected unbundled library dependency in $bin: $lib ($line)"
+                exit 1
+              fi
+            done < <(ldd "$bin")
+          done
+
+      - name: Package tar.gz and smoke-test extracted binary
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            TAR_NAME="rbGBA-${GITHUB_REF_NAME}-linux-x64.tar.gz"
+          else
+            TAR_NAME="rbGBA-linux-x64.tar.gz"
+          fi
+          tar -C dist -czf "dist/${TAR_NAME}" rbGBA
+
+          SMOKE_DIR="${RUNNER_TEMP}/rbgba-tar-smoke"
+          rm -rf "$SMOKE_DIR"
+          mkdir -p "$SMOKE_DIR"
+          tar -xzf "dist/${TAR_NAME}" -C "$SMOKE_DIR"
+          "${SMOKE_DIR}/rbGBA/rbGBA" --version
+
+          echo "TAR_PATH=dist/${TAR_NAME}" >> "$GITHUB_ENV"
+          ls -lh "dist/${TAR_NAME}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rbGBA-linux-tarball
+          path: ${{ env.TAR_PATH }}
+          retention-days: 14
+
+  build-linux-appimage:
+    name: Linux AppImage (x64)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config patchelf python3-pip \
+            libgl-dev libgles2-mesa-dev libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxinerama-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libasound2-dev libpulse-dev \
+            libpipewire-0.3-dev libdbus-1-dev libudev-dev
+
+      - name: Cache Linux dependencies (SDL2 + libepoxy)
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: linux-x64-ubuntu2204-deps-sdl2-2.30.11-epoxy-d1f952c4565c
+
+      - name: Build portable SDL2 and libepoxy
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p deps
+
+          SDL_URL="https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz"
+          SDL_TAR="deps/SDL2-2.30.11.tar.gz"
+          SDL_SHA="8b8d4aef2038533da814965220f88f77d60dfa0f32685f80ead65e501337da7f"
+          curl -fsSL "$SDL_URL" -o "$SDL_TAR"
+          echo "$SDL_SHA  $SDL_TAR" | sha256sum -c -
+          tar -xzf "$SDL_TAR" -C deps
+          rm -f "$SDL_TAR"
+
+          cmake -S deps/SDL2-2.30.11 -B deps/sdl2-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/deps/sdl2" \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF \
+            -DSDL_SNDIO=OFF -DSDL_JACK=OFF -DSDL_LIBDECOR=OFF \
+            -DSDL_X11_SHARED=ON -DSDL_WAYLAND_SHARED=ON \
+            -DSDL_ALSA_SHARED=ON -DSDL_PULSEAUDIO_SHARED=ON -DSDL_PIPEWIRE_SHARED=ON
+          cmake --build deps/sdl2-build
+          cmake --install deps/sdl2-build
+          cp deps/SDL2-2.30.11/LICENSE.txt deps/sdl2/LICENSE.txt
+          rm -rf deps/sdl2-build deps/SDL2-2.30.11
+
+          python3 -m pip install --quiet meson
+          EPOXY_COMMIT="d1f952c4565c389d82fd1657153e84e050f35b27"
+          curl -fsSL "https://github.com/anholt/libepoxy/archive/${EPOXY_COMMIT}.tar.gz" -o deps/libepoxy.tar.gz
+          tar -xzf deps/libepoxy.tar.gz -C deps
+          EPOXY_SRC="$PWD/deps/libepoxy-${EPOXY_COMMIT}"
+          meson setup deps/epoxy-build "$EPOXY_SRC" \
+            -Dbuildtype=release \
+            -Dprefix="$PWD/deps/epoxy" \
+            -Dtests=false -Ddocs=false \
+            -Degl=yes -Dglx=yes -Dx11=true \
+            -Ddefault_library=shared
+          ninja -C deps/epoxy-build install
+          cp "$EPOXY_SRC/COPYING" deps/epoxy/COPYING
+          rm -rf deps/epoxy-build "$EPOXY_SRC" deps/libepoxy.tar.gz
+
+      - name: Configure and build rbGBA
+        run: |
+          set -euo pipefail
+          EPOXY_LIBDIR="$PWD/deps/epoxy/lib"
+          if [ -d "$PWD/deps/epoxy/lib/x86_64-linux-gnu" ]; then
+            EPOXY_LIBDIR="$PWD/deps/epoxy/lib/x86_64-linux-gnu"
+          fi
+
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/deps/sdl2;$PWD/deps/epoxy" \
+            -DBUILD_QT=OFF -DBUILD_SDL=ON -DSDL_VERSION=2 \
+            -DBUILD_STATIC=ON -DBUILD_SHARED=OFF \
+            -DBUILD_GL=ON -DBUILD_GLES2=ON -DBUILD_GLES3=ON -DUSE_EPOXY=ON \
+            -DUSE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DZLIB_BUILD_TESTING=OFF \
+            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=OFF -DUSE_LZMA=ON \
+            -DUSE_FFMPEG=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LUA=OFF \
+            -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DUSE_DISCORD_RPC=OFF \
+            -DENABLE_SCRIPTING=OFF -DENABLE_GDB_STUB=OFF \
+            -DUSE_EDITLINE=OFF -DBUILD_LTO=OFF \
+            -DSDL2_INCLUDE_DIRS="$PWD/deps/sdl2/include/SDL2" \
+            -DSDL2_LIBRARIES="$PWD/deps/sdl2/lib/libSDL2-2.0.so" \
+            -DEPOXY_INCLUDE_DIRS="$PWD/deps/epoxy/include" \
+            -DEPOXY_LIBRARIES="${EPOXY_LIBDIR}/libepoxy.so"
+          cmake --build build --target rbGBA
+          test -x build/sdl/rbGBA
+
+      - name: Assemble AppDir and package AppImage
+        run: |
+          set -euo pipefail
+          rm -rf AppDir dist
+          mkdir -p AppDir/usr/bin AppDir/usr/lib \
+            AppDir/usr/share/applications AppDir/usr/share/metainfo \
+            AppDir/usr/share/icons/hicolor/256x256/apps \
+            AppDir/usr/share/licenses/rbGBA dist
+
+          cp build/sdl/rbGBA AppDir/usr/bin/rbGBA
+          strip --strip-unneeded AppDir/usr/bin/rbGBA
+          patchelf --set-rpath '$ORIGIN/../lib' AppDir/usr/bin/rbGBA
+
+          cp -L deps/sdl2/lib/libSDL2-2.0.so.0 AppDir/usr/lib/libSDL2-2.0.so.0
+          strip --strip-unneeded AppDir/usr/lib/libSDL2-2.0.so.0
+          if [ -f deps/epoxy/lib/x86_64-linux-gnu/libepoxy.so.0 ]; then
+            cp -L deps/epoxy/lib/x86_64-linux-gnu/libepoxy.so.0 AppDir/usr/lib/libepoxy.so.0
+          else
+            cp -L deps/epoxy/lib/libepoxy.so.0 AppDir/usr/lib/libepoxy.so.0
+          fi
+          strip --strip-unneeded AppDir/usr/lib/libepoxy.so.0
+
+          cp packaging/linux/io.github.marulian.rbGBA.desktop AppDir/io.github.marulian.rbGBA.desktop
+          cp packaging/linux/io.github.marulian.rbGBA.desktop AppDir/usr/share/applications/io.github.marulian.rbGBA.desktop
+          cp packaging/linux/io.github.marulian.rbGBA.metainfo.xml AppDir/usr/share/metainfo/io.github.marulian.rbGBA.metainfo.xml
+          cp res/mgba-256.png AppDir/io.github.marulian.rbGBA.png
+          cp res/mgba-256.png AppDir/.DirIcon
+          cp res/mgba-256.png AppDir/usr/share/icons/hicolor/256x256/apps/io.github.marulian.rbGBA.png
+
+          cp LICENSE AppDir/usr/share/licenses/rbGBA/LICENSE
+          cp deps/sdl2/LICENSE.txt AppDir/usr/share/licenses/rbGBA/SDL2-LICENSE.txt
+          cp deps/epoxy/COPYING AppDir/usr/share/licenses/rbGBA/libepoxy-COPYING.txt
+          cp src/third-party/imgui/LICENSE.txt AppDir/usr/share/licenses/rbGBA/imgui-LICENSE.txt
+          cp res/licenses/inih.txt AppDir/usr/share/licenses/rbGBA/inih.txt
+          cp src/third-party/zlib/LICENSE AppDir/usr/share/licenses/rbGBA/zlib-LICENSE.txt
+
+          cat << 'EOF' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH:-}"
+          exec "${HERE}/usr/bin/rbGBA" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
+          for bin in AppDir/usr/bin/rbGBA AppDir/usr/lib/libSDL2-2.0.so.0 AppDir/usr/lib/libepoxy.so.0; do
+            while read -r line; do
+              lib=$(echo "$line" | awk '{print $1}' | xargs basename)
+              if [ -z "$lib" ]; then continue; fi
+              if echo "$line" | grep -q "not found"; then
+                echo "Missing library in $bin: $line"
+                exit 1
+              fi
+              if ! echo "$lib" | grep -qE "$ALLOWED_RE"; then
+                echo "Unexpected unbundled library dependency in $bin: $lib ($line)"
+                exit 1
+              fi
+            done < <(ldd "$bin")
+          done
+
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            APPIMAGE_NAME="rbGBA-${GITHUB_REF_NAME}-linux-x64.AppImage"
+          else
+            APPIMAGE_NAME="rbGBA-linux-x64.AppImage"
+          fi
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir "dist/${APPIMAGE_NAME}"
+          chmod +x "dist/${APPIMAGE_NAME}"
+          "./dist/${APPIMAGE_NAME}" --appimage-extract-and-run --version
+
+          echo "APPIMAGE_PATH=dist/${APPIMAGE_NAME}" >> "$GITHUB_ENV"
+          ls -lh "dist/${APPIMAGE_NAME}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rbGBA-linux-appimage
+          path: ${{ env.APPIMAGE_PATH }}
+          retention-days: 14
+
+  build-android:
+    name: Android APK
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Setup Android SDK, NDK, and CMake
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Cache SDL2 Android source
+        id: sdl2-android-cache
+        uses: actions/cache@v4
+        with:
+          path: android/third-party/SDL2
+          key: android-sdl2-2.30.11
+
+      - name: Fetch SDL2 2.30.11 source
+        if: steps.sdl2-android-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p android/third-party
+          SDL_URL="https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz"
+          SDL_TAR="/tmp/SDL2-2.30.11.tar.gz"
+          SDL_SHA="8b8d4aef2038533da814965220f88f77d60dfa0f32685f80ead65e501337da7f"
+          curl -fsSL "$SDL_URL" -o "$SDL_TAR"
+          echo "$SDL_SHA  $SDL_TAR" | sha256sum -c -
+          tar -xzf "$SDL_TAR" -C android/third-party
+          mv android/third-party/SDL2-2.30.11 android/third-party/SDL2
+          rm -f "$SDL_TAR"
+
+      - name: Configure APK signing and build release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS_PATH="${RUNNER_TEMP}/rbgba-release.keystore"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+            export RBGBA_KEYSTORE_FILE="$KS_PATH"
+            export RBGBA_KEYSTORE_PASSWORD="${ANDROID_KEYSTORE_PASSWORD}"
+            export RBGBA_KEY_ALIAS="${ANDROID_KEY_ALIAS}"
+            export RBGBA_KEY_PASSWORD="${ANDROID_KEY_PASSWORD}"
+          else
+            keytool -genkeypair -v -keystore "$KS_PATH" -storepass rbgbaci123 \
+              -alias rbgba -keypass rbgbaci123 -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=rbGBA CI, OU=CI, O=rbGBA, L=Unknown, S=Unknown, C=US"
+            export RBGBA_KEYSTORE_FILE="$KS_PATH"
+            export RBGBA_KEYSTORE_PASSWORD="rbgbaci123"
+            export RBGBA_KEY_ALIAS="rbgba"
+            export RBGBA_KEY_PASSWORD="rbgbaci123"
+          fi
+
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            VER_NAME="${GITHUB_REF_NAME#v}"
+            APK_NAME="rbGBA-${GITHUB_REF_NAME}-android.apk"
+          else
+            VER_NAME="0.3.0-${GITHUB_SHA:0:7}"
+            APK_NAME="rbGBA-android.apk"
+          fi
+          VER_CODE=$(git rev-list --count HEAD)
+
+          gradle -p android :app:assembleRelease \
+            -PrbgbaVersionName="$VER_NAME" \
+            -PrbgbaVersionCode="$VER_CODE" \
+            --no-daemon
+
+          BUILT_APK=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          test -f "$BUILT_APK"
+          mkdir -p dist
+          cp "$BUILT_APK" "dist/${APK_NAME}"
+
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose "dist/${APK_NAME}"
+          APK_LIST=$(unzip -l "dist/${APK_NAME}")
+          echo "$APK_LIST"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            echo "$APK_LIST" | grep -q "lib/${abi}/libmain.so"
+            echo "$APK_LIST" | grep -q "lib/${abi}/libSDL2.so"
+          done
+          echo "$APK_LIST" | grep -q "classes.dex"
+
+          VERIFY_DIR="${RUNNER_TEMP}/apk-symbols"
+          rm -rf "$VERIFY_DIR"
+          unzip -q "dist/${APK_NAME}" "lib/arm64-v8a/*" -d "$VERIFY_DIR"
+          LLVM_NM="${ANDROID_HOME}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          "$LLVM_NM" -D "${VERIFY_DIR}/lib/arm64-v8a/libmain.so" | grep -q "SDL_main"
+          if ! "$LLVM_NM" -D "${VERIFY_DIR}/lib/arm64-v8a/libSDL2.so" | grep -q "Java_org_libsdl_app_SDLActivity_nativeRunMain"; then
+            "$LLVM_NM" -D "${VERIFY_DIR}/lib/arm64-v8a/libmain.so" | grep -q "Java_org_libsdl_app_SDLActivity_nativeRunMain"
+          fi
+
+          echo "APK_PATH=dist/${APK_NAME}" >> "$GITHUB_ENV"
+          ls -lh "dist/${APK_NAME}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rbGBA-android
+          path: ${{ env.APK_PATH }}
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs:
+      - build-windows
+      - build-linux-flatpak
+      - build-linux-tarball
+      - build-linux-appimage
+      - build-android
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
-          $commitSubject = (git log -1 --pretty=%s $env:GITHUB_SHA).Trim()
-          $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss UTC')
-          $zipPath = $env:ZIP_PATH
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cd ..
 
-          $notes = @(
-            "### rbGBA Windows x64 Portable Build",
-            "",
-            "- **Commit:** ``$shortSha`` ($commitSubject)",
-            "- **Built:** $buildDate",
-            "- **Archive:** ``$($env:ZIP_NAME)``",
-            "- **SHA-256:** ``$($env:ZIP_SHA256)``",
-            "",
-            "#### Quick Start",
-            "1. Download and extract ``$($env:ZIP_NAME)``.",
-            "2. Run ``rbGBA.exe``."
-          )
-          $notesFile = 'dist/release-notes.md'
-          $notes -join "`n" | Set-Content -Path $notesFile -Encoding utf8
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          COMMIT_SUBJECT=$(git log -1 --pretty=%s "$GITHUB_SHA")
+          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
 
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $tag = $env:GITHUB_REF_NAME
-            $title = "rbGBA $tag"
-          } else {
-            $tag = 'latest'
-            $title = 'rbGBA Latest Build (master)'
-            git tag -f $tag $env:GITHUB_SHA
-            if ($LASTEXITCODE -ne 0) { throw "Failed to update local tag '$tag'" }
-            git push origin "refs/tags/$tag" --force
-            if ($LASTEXITCODE -ne 0) { throw "Failed to push tag '$tag'" }
-          }
+          cat << EOF > release-notes.md
+          ### rbGBA Multi-Platform Build
 
-          $prevPref = $ErrorActionPreference
-          $ErrorActionPreference = 'Continue'
-          & gh release view $tag *> $null
-          $releaseExists = ($LASTEXITCODE -eq 0)
-          $ErrorActionPreference = $prevPref
+          - **Commit:** \`${SHORT_SHA}\` (${COMMIT_SUBJECT})
+          - **Built:** ${BUILD_DATE}
 
-          if ($releaseExists) {
-            gh release upload $tag $zipPath --clobber
-            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
-            gh release edit $tag --title $title --notes-file $notesFile --latest
-            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
-          } else {
-            gh release create $tag $zipPath --title $title --notes-file $notesFile --latest
-            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
-          }
+          #### Downloads
+          - **Windows (x64):** \`rbGBA*-windows-x64.zip\` — Extract and run \`rbGBA.exe\`.
+          - **Linux (x64 — Recommended):** \`rbGBA*-linux-x64.flatpak\` — Install with \`flatpak install --user <file>.flatpak\` and run \`flatpak run io.github.marulian.rbGBA\`.
+          - **Linux (x64 — Portable Tarball):** \`rbGBA*-linux-x64.tar.gz\` — Extract and run \`./rbGBA\`.
+          - **Linux (x64 — AppImage):** \`rbGBA*-linux-x64.AppImage\` — \`chmod +x\` and run directly.
+          - **Android (Universal APK):** \`rbGBA*-android.apk\` — Sideload on \`arm64-v8a\`, \`armeabi-v7a\`, or \`x86_64\` (Android 8.0+).
+
+          #### SHA-256 Checksums
+          \`\`\`
+          $(cat release-assets/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="rbGBA ${TAG}"
+          else
+            TAG="latest"
+            TITLE="rbGBA Latest Build (master)"
+            git tag -f "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/${TAG}" --force
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" release-assets/* --title "$TITLE" --notes-file release-notes.md --latest
+          fi

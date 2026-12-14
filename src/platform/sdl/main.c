@@ -51,6 +51,15 @@ static void _loadState(struct mCoreThread* thread) {
 }
 
 int main(int argc, char** argv) {
+#ifdef __ANDROID__
+	const char* internalPath = SDL_AndroidGetInternalStoragePath();
+	if (internalPath && internalPath[0]) {
+		setenv("XDG_CONFIG_HOME", internalPath, 1);
+		if (!getenv("HOME")) {
+			setenv("HOME", internalPath, 1);
+		}
+	}
+#endif
 #ifdef _WIN32
 	if (AttachConsole(ATTACH_PARENT_PROCESS)) {
 		freopen("CONOUT$", "w", stdout);
