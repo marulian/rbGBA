@@ -17,6 +17,7 @@ finish-args:
 modules:
   - name: sdl2
     buildsystem: cmake-ninja
+    builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DSDL_SHARED=ON
@@ -29,6 +30,7 @@ modules:
 
   - name: rbgba
     buildsystem: cmake-ninja
+    builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DBUILD_QT=OFF
