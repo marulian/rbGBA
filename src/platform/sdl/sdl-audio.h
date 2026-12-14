@@ -34,6 +34,9 @@ struct mSDLAudio {
 
 	struct mCore* core;
 	struct mCoreSync* sync;
+	volatile int volume;
+	volatile bool muted;
+	bool volumeSet;
 };
 
 struct mCoreThread;
@@ -41,6 +44,8 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread*);
 void mSDLDeinitAudio(struct mSDLAudio* context);
 void mSDLPauseAudio(struct mSDLAudio* context);
 void mSDLResumeAudio(struct mSDLAudio* context);
+void mSDLSetAudioVolume(struct mSDLAudio* context, int volume);
+void mSDLSetAudioMuted(struct mSDLAudio* context, bool muted);
 
 CXX_GUARD_END
 

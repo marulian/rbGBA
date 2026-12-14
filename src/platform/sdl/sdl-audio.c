@@ -76,6 +76,10 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 	mAudioResamplerInit(&context->resampler, mINTERPOLATOR_SINC);
 	mAudioResamplerSetDestination(&context->resampler, &context->buffer, context->obtainedSpec.freq);
 
+	if (!context->volumeSet) {
+		context->volume = 0x100;
+	}
+
 	if (threadContext) {
 		context->core = threadContext->core;
 		context->sync = &threadContext->impl->sync;
@@ -124,6 +128,36 @@ void mSDLResumeAudio(struct mSDLAudio* context) {
 #endif
 }
 
+void mSDLSetAudioVolume(struct mSDLAudio* context, int volume) {
+	if (!context) {
+		return;
+	}
+	if (volume < 0) {
+		volume = 0;
+	} else if (volume > 0x100) {
+		volume = 0x100;
+	}
+	context->volume = volume;
+	context->volumeSet = true;
+}
+
+void mSDLSetAudioMuted(struct mSDLAudio* context, bool muted) {
+	if (!context) {
+		return;
+	}
+	context->muted = muted;
+}
+
+static void _mSDLApplyAudioGain(int16_t* samples, int sampleCount, int gain) {
+	if (gain <= 0) {
+		memset(samples, 0, (size_t) sampleCount * sizeof(int16_t));
+	} else if (gain < 0x100) {
+		for (int i = 0; i < sampleCount; ++i) {
+			samples[i] = (int16_t) (((int32_t) samples[i] * gain) / 0x100);
+		}
+	}
+}
+
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 static void _mSDLAudioCallback(void* context, SDL_AudioStream* stream, int additionalLen, int len) {
 	UNUSED(additionalLen);
@@ -162,6 +196,7 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	if (audioContext->sync) {
 		mCoreSyncConsumeAudio(audioContext->sync);
 	}
+	int gain = audioContext->muted ? 0 : audioContext->volume;
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 	int16_t data[2048];
 	while (len > 0) {
@@ -173,12 +208,14 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 		if (!available) {
 			break;
 		}
+		_mSDLApplyAudioGain(data, available / (int) sizeof(int16_t), gain);
 		SDL_PutAudioStreamData(stream, data, available);
 		len -= available;
 	}
 #else
 	len /= 2 * audioContext->obtainedSpec.channels;
 	int available = mAudioBufferRead(&audioContext->buffer, (int16_t*) data, len);
+	_mSDLApplyAudioGain((int16_t*) data, available * audioContext->obtainedSpec.channels, gain);
 
 	if (available < len) {
 		memset(((short*) data) + audioContext->obtainedSpec.channels * available, 0, (len - available) * audioContext->obtainedSpec.channels * sizeof(short));

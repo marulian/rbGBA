@@ -494,12 +494,14 @@ static void initBaseOpts(struct mCoreOptions* opts) {
 }
 
 static void applyAudioVolume(AppRuntime& app) {
-	if (!app.core) {
-		return;
+	int vol = (app.settings.volume * 0x100 + 50) / 100;
+	if (vol < 0) {
+		vol = 0;
+	} else if (vol > 0x100) {
+		vol = 0x100;
 	}
-	int vol = app.settings.muted ? 0 : (app.settings.volume * 0x100) / 100;
-	app.core->opts.volume = vol;
-	mCoreConfigSetOverrideIntValue(&app.core->config, "volume", vol);
+	mSDLSetAudioVolume(&app.audio, vol);
+	mSDLSetAudioMuted(&app.audio, app.settings.muted);
 }
 
 static void ensureVideoBuffers(AppRuntime& app, unsigned w, unsigned h) {
@@ -757,8 +759,9 @@ static bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struc
 		app.settings.runAheadFrames = std::max(0, std::min(mCORE_RUNAHEAD_MAX_FRAMES, cliArgs->runAheadFrames));
 	}
 	mCoreConfigSetOverrideIntValue(&core->config, "runAheadFrames", app.settings.runAheadFrames);
+	mCoreConfigSetOverrideIntValue(&core->config, "volume", 0x100);
+	mCoreConfigSetOverrideIntValue(&core->config, "mute", 0);
 	mCoreLoadConfig(core);
-	applyAudioVolume(app);
 
 	if (!mCoreLoadFile(core, romPath.c_str())) {
 		cleanupSessionCores(app);
@@ -833,6 +836,7 @@ static bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struc
 	memset(&app.audio, 0, sizeof(app.audio));
 	app.audio.samples = app.core->opts.audioBuffers;
 	app.audio.sampleRate = 44100;
+	applyAudioVolume(app);
 	if (!mSDLInitAudio(&app.audio, &app.thread)) {
 		mCoreThreadEnd(&app.thread);
 		mCoreThreadJoin(&app.thread);
@@ -840,9 +844,6 @@ static bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struc
 		cleanupSessionCores(app);
 		setErrorBanner(app, "Could not initialize SDL audio.");
 		return false;
-	}
-	if (app.settings.muted) {
-		mSDLPauseAudio(&app.audio);
 	}
 
 	if (cliArgs && cliArgs->savestate) {
@@ -912,8 +913,9 @@ static THREAD_ENTRY netplayHandshakeWorker(void* param) {
 	mCoreConfigSetOverrideIntValue(&core->config, "vbaBugCompat", 1);
 	mCoreConfigSetOverrideIntValue(&core->config, "frameskip", 0);
 	mCoreConfigSetOverrideValue(&core->config, "idleOptimization", "ignore");
+	mCoreConfigSetOverrideIntValue(&core->config, "volume", 0x100);
+	mCoreConfigSetOverrideIntValue(&core->config, "mute", 0);
 	mCoreLoadConfig(core);
-	applyAudioVolume(*app);
 
 	if (!mCoreLoadFile(core, p.localRom.c_str())) {
 		snprintf(app->netplayCtx.errorMessage, sizeof(app->netplayCtx.errorMessage),
@@ -1148,6 +1150,7 @@ static void finishNetplayHandshake(AppRuntime& app) {
 	memset(&app.audio, 0, sizeof(app.audio));
 	app.audio.samples = app.core->opts.audioBuffers;
 	app.audio.sampleRate = 44100;
+	applyAudioVolume(app);
 	if (!mSDLInitAudio(&app.audio, &app.thread)) {
 		mCoreThreadEnd(&app.thread);
 		mCoreThreadJoin(&app.thread);
@@ -1157,9 +1160,6 @@ static void finishNetplayHandshake(AppRuntime& app) {
 		app.state = SESSION_IDLE;
 		setErrorBanner(app, "Could not initialize SDL audio.");
 		return;
-	}
-	if (app.settings.muted) {
-		mSDLPauseAudio(&app.audio);
 	}
 
 	mSDLSetScreensaverSuspendable(&app.events, app.core->opts.suspendScreensaver);
@@ -1374,7 +1374,9 @@ static void renderSettingsTab(AppRuntime& app) {
 	ImGui::Separator();
 	ImGui::Spacing();
 	ImGui::TextUnformatted("Audio");
-	ImGui::Checkbox("Mute Audio", &app.settings.muted);
+	if (ImGui::Checkbox("Mute Audio", &app.settings.muted)) {
+		applyAudioVolume(app);
+	}
 	if (ImGui::SliderInt("Volume", &app.settings.volume, 0, 100, "%d%%")) {
 		applyAudioVolume(app);
 	}
@@ -1472,20 +1474,15 @@ static void renderMainMenuBar(AppRuntime& app) {
 
 	if (ImGui::BeginMenu("Audio")) {
 		if (ImGui::MenuItem("Mute", nullptr, &app.settings.muted)) {
-			if (app.state == SESSION_RUNNING) {
-				if (app.settings.muted) {
-					mSDLPauseAudio(&app.audio);
-				} else {
-					mSDLResumeAudio(&app.audio);
-				}
-				applyAudioVolume(app);
-			}
+			applyAudioVolume(app);
 			saveUiSettings(app.settings);
 		}
 		int vol = app.settings.volume;
 		if (ImGui::SliderInt("Volume", &vol, 0, 100, "%d%%")) {
 			app.settings.volume = vol;
 			applyAudioVolume(app);
+		}
+		if (ImGui::IsItemDeactivatedAfterEdit()) {
 			saveUiSettings(app.settings);
 		}
 		ImGui::EndMenu();
