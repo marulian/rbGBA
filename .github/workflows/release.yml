@@ -393,7 +393,7 @@ jobs:
           grep -qE 'ZIP support: minizip \(included\)' cmake-config.log
           grep -qE '7-Zip support: ON' cmake-config.log
 
-          cmake --build build --target rbGBA
+          cmake --build build --target mgba-sdl
           test -x build/sdl/rbGBA
 
       - name: Stage portable tarball and audit shared libraries
@@ -561,7 +561,7 @@ jobs:
             -DSDL2_LIBRARIES="$PWD/deps/sdl2/lib/libSDL2-2.0.so" \
             -DEPOXY_INCLUDE_DIRS="$PWD/deps/epoxy/include" \
             -DEPOXY_LIBRARIES="${EPOXY_LIBDIR}/libepoxy.so"
-          cmake --build build --target rbGBA
+          cmake --build build --target mgba-sdl
           test -x build/sdl/rbGBA
 
       - name: Assemble AppDir and package AppImage
