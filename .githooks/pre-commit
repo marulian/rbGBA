@@ -1,0 +1,31 @@
+#!/bin/sh
+# Block direct commits to master/main so release branches are only updated via
+# reviewed merges/PRs from dev (or explicit emergency override).
+
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+
+if [ "$branch" = "master" ] || [ "$branch" = "main" ]; then
+    git_dir="$(git rev-parse --git-dir 2>/dev/null || true)"
+
+    # Allow explicit merge commits (e.g. git merge --no-ff dev into master).
+    if [ -n "$git_dir" ] && [ -f "$git_dir/MERGE_HEAD" ]; then
+        exit 0
+    fi
+
+    # Emergency escape hatch.
+    if [ "${ALLOW_MASTER_COMMIT:-0}" = "1" ]; then
+        exit 0
+    fi
+
+    echo "ERROR: Direct commits to '$branch' are blocked by .githooks/pre-commit." >&2
+    echo "" >&2
+    echo "Workflow:" >&2
+    echo "  1. Branch from 'dev':   git checkout -b feat/<slug> dev" >&2
+    echo "  2. Merge into 'dev':    PR or 'git merge --no-ff' into dev" >&2
+    echo "  3. Promote to 'master': PR or explicit merge from dev when releasing" >&2
+    echo "" >&2
+    echo "Emergency override: ALLOW_MASTER_COMMIT=1 git commit ..." >&2
+    exit 1
+fi
+
+exit 0
