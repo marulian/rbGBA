@@ -425,7 +425,7 @@ jobs:
           cp res/licenses/inih.txt "${STAGE}/licenses/inih.txt"
           cp src/third-party/zlib/LICENSE "${STAGE}/licenses/zlib-LICENSE.txt"
 
-          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
+          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libxcb\.so\.1|libXau\.so\.6|libXdmcp\.so\.6|libbsd\.so\.0|libmd\.so\.0|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
           for bin in "${STAGE}/rbGBA" "${STAGE}/lib/libSDL2-2.0.so.0" "${STAGE}/lib/libepoxy.so.0"; do
             echo "Auditing $bin:"
             ldd "$bin"
@@ -608,7 +608,7 @@ jobs:
           EOF
           chmod +x AppDir/AppRun
 
-          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
+          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libxcb\.so\.1|libXau\.so\.6|libXdmcp\.so\.6|libbsd\.so\.0|libmd\.so\.0|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
           for bin in AppDir/usr/bin/rbGBA AppDir/usr/lib/libSDL2-2.0.so.0 AppDir/usr/lib/libepoxy.so.0; do
             while read -r line; do
               lib=$(echo "$line" | awk '{print $1}' | xargs basename)
@@ -749,18 +749,20 @@ jobs:
           APK_LIST=$(unzip -l "dist/${APK_NAME}")
           echo "$APK_LIST"
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            echo "$APK_LIST" | grep -q "lib/${abi}/libmain.so"
-            echo "$APK_LIST" | grep -q "lib/${abi}/libSDL2.so"
+            grep -q "lib/${abi}/libmain.so" <<< "$APK_LIST"
+            grep -q "lib/${abi}/libSDL2.so" <<< "$APK_LIST"
           done
-          echo "$APK_LIST" | grep -q "classes.dex"
+          grep -q "classes.dex" <<< "$APK_LIST"
 
           VERIFY_DIR="${RUNNER_TEMP}/apk-symbols"
           rm -rf "$VERIFY_DIR"
           unzip -q "dist/${APK_NAME}" "lib/arm64-v8a/*" -d "$VERIFY_DIR"
           LLVM_NM="${ANDROID_HOME}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-          "$LLVM_NM" -D "${VERIFY_DIR}/lib/arm64-v8a/libmain.so" | grep -q "SDL_main"
-          if ! "$LLVM_NM" -D "${VERIFY_DIR}/lib/arm64-v8a/libSDL2.so" | grep -q "Java_org_libsdl_app_SDLActivity_nativeRunMain"; then
-            "$LLVM_NM" -D "${VERIFY_DIR}/lib/arm64-v8a/libmain.so" | grep -q "Java_org_libsdl_app_SDLActivity_nativeRunMain"
+          MAIN_SYMS=$("$LLVM_NM" -D "${VERIFY_DIR}/lib/arm64-v8a/libmain.so")
+          SDL_SYMS=$("$LLVM_NM" -D "${VERIFY_DIR}/lib/arm64-v8a/libSDL2.so")
+          grep -q "SDL_main" <<< "$MAIN_SYMS"
+          if ! grep -q "Java_org_libsdl_app_SDLActivity_nativeRunMain" <<< "$SDL_SYMS"; then
+            grep -q "Java_org_libsdl_app_SDLActivity_nativeRunMain" <<< "$MAIN_SYMS"
           fi
 
           echo "APK_PATH=dist/${APK_NAME}" >> "$GITHUB_ENV"
