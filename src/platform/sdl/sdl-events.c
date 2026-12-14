@@ -48,6 +48,7 @@ static struct SDL_JoystickCombo* _mSDLOpenJoystick(struct mSDLEvents* events, in
 	for (j = 0; j < SDL_JoystickListSize(&events->joysticks); ++j) {
 		struct SDL_JoystickCombo* joystick = SDL_JoystickListGetPointer(&events->joysticks, j);
 		if (joystick->id == SDL_JoystickInstanceID(sdlJoystick)) {
+			SDL_JoystickClose(sdlJoystick);
 			return joystick;
 		}
 	}
@@ -473,6 +474,139 @@ void mSDLPlayerChangeId(struct mSDLEvents* events, struct mSDLPlayer* player, in
 	player->playerId = id;
 }
 
+void mSDLHandleHotplugEvent(struct mSDLEvents* events, const union SDL_Event* event, const struct Configuration* config) {
+#if SDL_VERSION_ATLEAST(2, 0, 0)
+	if (!events || !event) {
+		return;
+	}
+	if (event->type == SDL_JOYDEVICEADDED) {
+		ssize_t joysticks[MAX_PLAYERS];
+		ssize_t i;
+		mLOG(SDL_EVENTS, DEBUG, "Joystick attached");
+		// Pointers can get invalidated, so we'll need to refresh them
+		for (i = 0; i < MAX_PLAYERS; ++i) {
+			if (!events->players[i]) {
+				joysticks[i] = -1;
+				continue;
+			}
+			joysticks[i] = events->players[i]->joystick ? (ssize_t) events->players[i]->joystick->index : -1;
+			events->players[i]->joystick = NULL;
+		}
+		struct SDL_JoystickCombo* joystick = _mSDLOpenJoystick(events, event->jdevice.which);
+		if (!joystick) {
+			mLOG(SDL_EVENTS, ERROR, "SDL joystick hotplug attach failed: %s", SDL_GetError());
+			return;
+		}
+
+		// First pass: refresh existing controller pointers
+		for (i = 0; i < MAX_PLAYERS; ++i) {
+			if (joysticks[i] != -1) {
+				events->players[i]->joystick = SDL_JoystickListGetPointer(&events->joysticks, joysticks[i]);
+			}
+		}
+
+		char joystickName[34] = {0};
+		const char* serial = NULL;
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+		serial = SDL_JoystickGetSerial(joystick->joystick);
+#endif
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+		SDL_GUIDToString(SDL_JoystickGetGUID(joystick->joystick), joystickName, sizeof(joystickName));
+#else
+		SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(joystick->joystick), joystickName, sizeof(joystickName));
+#endif
+		// Second pass: see if new controller matches preferred one for any player missing a controller
+		for (i = 0; i < MAX_PLAYERS; ++i) {
+			if (!events->players[i] || events->players[i]->joystick) {
+				continue;
+			}
+			if (!events->preferredJoysticks[i].type || strcmp(events->preferredJoysticks[i].type, joystickName) != 0) {
+				continue;
+			}
+			if (serial && events->preferredJoysticks[i].serial && strcmp(events->preferredJoysticks[i].serial, serial) != 0) {
+				continue;
+			}
+			mLOG(SDL_EVENTS, DEBUG, "Joystick matched player %" PRIz "i preferred device", i + 1);
+			events->players[i]->joystick = joystick;
+			if (config && joystickName[0]) {
+				mSDLJoystickLoad(events->players[i], config, joystickName);
+			}
+			return;
+		}
+
+		// Third pass: if not, give it to the first player missing a controller
+		for (i = 0; i < MAX_PLAYERS; ++i) {
+			if (!events->players[i] || events->players[i]->joystick) {
+				continue;
+			}
+			mLOG(SDL_EVENTS, DEBUG, "Unmatched joystick assigned to player %" PRIz "i", i + 1);
+			events->players[i]->joystick = joystick;
+			if (config && joystickName[0]) {
+				mSDLJoystickLoad(events->players[i], config, joystickName);
+			}
+			break;
+		}
+	} else if (event->type == SDL_JOYDEVICEREMOVED) {
+		SDL_JoystickID ids[MAX_PLAYERS] = { 0 };
+		size_t i;
+		int p;
+		mLOG(SDL_EVENTS, INFO, "Joystick ID %i detached", event->jdevice.which);
+		// Invalidate existing pointers in advance
+		for (p = 0; p < MAX_PLAYERS; ++p) {
+			if (events->players[p] && events->players[p]->joystick) {
+				ids[p] = events->players[p]->joystick->id;
+				events->players[p]->joystick = NULL;
+
+				if (ids[p] == event->jdevice.which) {
+					mLOG(SDL_EVENTS, DEBUG, "Removed joystick for player %i", p + 1);
+				}
+			} else {
+				ids[p] = -1;
+			}
+		}
+
+		// First pass: close and remove joystick from our list
+		for (i = 0; i < SDL_JoystickListSize(&events->joysticks); ++i) {
+			struct SDL_JoystickCombo* joystick = SDL_JoystickListGetPointer(&events->joysticks, i);
+			if (joystick->id != event->jdevice.which) {
+				continue;
+			}
+			if (joystick->controller) {
+				SDL_GameControllerClose(joystick->controller);
+			}
+#if !SDL_VERSION_ATLEAST(2, 0, 9)
+			if (joystick->haptic) {
+				SDL_HapticClose(joystick->haptic);
+			}
+#endif
+			if (joystick->joystick) {
+				SDL_JoystickClose(joystick->joystick);
+			}
+			SDL_JoystickListShift(&events->joysticks, i, 1);
+			break;
+		}
+
+		// Second pass: refresh existing controller pointers
+		for (i = 0; i < SDL_JoystickListSize(&events->joysticks);) {
+			struct SDL_JoystickCombo* joystick = SDL_JoystickListGetPointer(&events->joysticks, i);
+			joystick->index = i;
+
+			for (p = 0; p < MAX_PLAYERS; ++p) {
+				if (joystick->id == ids[p]) {
+					events->players[p]->joystick = SDL_JoystickListGetPointer(&events->joysticks, i);
+					break;
+				}
+			}
+			++i;
+		}
+	}
+#else
+	UNUSED(events);
+	UNUSED(event);
+	UNUSED(config);
+#endif
+}
+
 void mSDLUpdateJoysticks(struct mSDLEvents* events, const struct Configuration* config) {
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 	// Most of what we want is in SDL_JoystickUpdate, but e.g. udev hotplug
@@ -489,116 +623,7 @@ void mSDLUpdateJoysticks(struct mSDLEvents* events, const struct Configuration* 
 #endif
 	SDL_Event event;
 	while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_JOYDEVICEADDED, SDL_JOYDEVICEREMOVED) > 0) {
-		if (event.type == SDL_JOYDEVICEADDED) {
-			ssize_t joysticks[MAX_PLAYERS];
-			ssize_t i;
-			mLOG(SDL_EVENTS, DEBUG, "Joystick attached");
-			// Pointers can get invalidated, so we'll need to refresh them
-			for (i = 0; i < MAX_PLAYERS; ++i) {
-				if (!events->players[i]) {
-					joysticks[i] = -1;
-					continue;
-				}
-				joysticks[i] = events->players[i]->joystick ? (ssize_t) events->players[i]->joystick->index : -1;
-				events->players[i]->joystick = NULL;
-			}
-			struct SDL_JoystickCombo* joystick = _mSDLOpenJoystick(events, event.jdevice.which);
-			if (!joystick) {
-				mLOG(SDL_EVENTS, ERROR, "SDL joystick hotplug attach failed: %s", SDL_GetError());
-				continue;
-			}
-
-			// First pass: refresh existing controller pointers
-			for (i = 0; i < MAX_PLAYERS; ++i) {
-				if (joysticks[i] != -1) {
-					events->players[i]->joystick = SDL_JoystickListGetPointer(&events->joysticks, joysticks[i]);
-				}
-			}
-
-			char joystickName[34] = {0};
-			const char* serial = NULL;
-#if SDL_VERSION_ATLEAST(2, 0, 14)
-			serial = SDL_JoystickGetSerial(joystick->joystick);
-#endif
-#if SDL_VERSION_ATLEAST(2, 24, 0)
-			SDL_GUIDToString(SDL_JoystickGetGUID(joystick->joystick), joystickName, sizeof(joystickName));
-#else
-			SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(joystick->joystick), joystickName, sizeof(joystickName));
-#endif
-			// Second pass: see if new controller matches preferred one for any player missing a controller
-			for (i = 0; i < MAX_PLAYERS; ++i) {
-				if (!events->players[i] || events->players[i]->joystick) {
-					continue;
-				}
-				if (!events->preferredJoysticks[i].type || strcmp(events->preferredJoysticks[i].type, joystickName) != 0) {
-					continue;
-				}
-				if (serial && events->preferredJoysticks[i].serial && strcmp(events->preferredJoysticks[i].serial, serial) != 0) {
-					continue;
-				}
-				mLOG(SDL_EVENTS, DEBUG, "Joystick matched player %" PRIz "i preferred device", i + 1);
-				events->players[i]->joystick = joystick;
-				if (config && joystickName[0]) {
-					mSDLJoystickLoad(events->players[i], config, joystickName);
-				}
-				return;
-			}
-
-			// Third pass: if not, give it to the first player missing a controller
-			for (i = 0; i < MAX_PLAYERS; ++i) {
-				if (!events->players[i] || events->players[i]->joystick) {
-					continue;
-				}
-				mLOG(SDL_EVENTS, DEBUG, "Unmatched joystick assigned to player %" PRIz "i", i + 1);
-				events->players[i]->joystick = joystick;
-				if (config && joystickName[0]) {
-					mSDLJoystickLoad(events->players[i], config, joystickName);
-				}
-				break;
-			}
-		} else if (event.type == SDL_JOYDEVICEREMOVED) {
-			SDL_JoystickID ids[MAX_PLAYERS] = { 0 };
-			size_t i;
-			int p;
-			mLOG(SDL_EVENTS, INFO, "Joystick ID %i detached", event.jdevice.which);
-			// Invalidate existing pointers in advance
-			for (p = 0; p < MAX_PLAYERS; ++p) {
-				if (events->players[p] && events->players[p]->joystick) {
-					ids[p] = events->players[p]->joystick->id;
-					events->players[p]->joystick = NULL;
-
-					if (ids[p] == event.jdevice.which) {
-						mLOG(SDL_EVENTS, DEBUG, "Removed joystick for player %i", p + 1);
-					}
-				} else {
-					ids[p] = -1;
-				}
-			}
-
-			// First pass: remove joystick from our list
-			for (i = 0; i < SDL_JoystickListSize(&events->joysticks); ++i) {
-				struct SDL_JoystickCombo* joystick = SDL_JoystickListGetPointer(&events->joysticks, i);
-				if (joystick->id != event.jdevice.which) {
-					continue;
-				}
-				SDL_JoystickListShift(&events->joysticks, i, 1);
-				break;
-			}
-
-			// Second pass: refresh existing controller pointers
-			for (i = 0; i < SDL_JoystickListSize(&events->joysticks);) {
-				struct SDL_JoystickCombo* joystick = SDL_JoystickListGetPointer(&events->joysticks, i);
-				joystick->index = i;
-
-				for (p = 0; p < MAX_PLAYERS; ++p) {
-					if (joystick->id == ids[p]) {
-						events->players[p]->joystick = SDL_JoystickListGetPointer(&events->joysticks, i);
-						break;
-					}
-				}
-				++i;
-			}
-		}
+		mSDLHandleHotplugEvent(events, &event, config);
 	}
 #else
 	// Pump SDL joystick events without eating the rest of the events
