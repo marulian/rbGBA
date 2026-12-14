@@ -108,6 +108,7 @@ void mSDLEventsLoadConfig(struct mSDLEvents*, const struct Configuration*);
 void mSDLPlayerChangeJoystick(struct mSDLEvents*, struct mSDLPlayer*, size_t index);
 void mSDLPlayerChangeId(struct mSDLEvents*, struct mSDLPlayer*, int id);
 void mSDLUpdateJoysticks(struct mSDLEvents* events, const struct Configuration*);
+void mSDLHandleHotplugEvent(struct mSDLEvents* events, const union SDL_Event* event, const struct Configuration* config);
 
 void mSDLPlayerLoadConfig(struct mSDLPlayer*, const struct Configuration*);
 void mSDLPlayerSaveConfig(const struct mSDLPlayer*, struct Configuration*);

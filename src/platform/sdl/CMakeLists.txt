@@ -103,6 +103,7 @@ if(BUILD_GL AND SDL_VERSION EQUAL "2")
 	set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/src/third-party/imgui)
 	list(APPEND MAIN_SRC
 		${CMAKE_CURRENT_SOURCE_DIR}/rbgba-ui.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/rbgba-input.cpp
 		${IMGUI_DIR}/imgui.cpp
 		${IMGUI_DIR}/imgui_draw.cpp
 		${IMGUI_DIR}/imgui_tables.cpp
