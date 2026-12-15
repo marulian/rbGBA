@@ -72,8 +72,21 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 		return false;
 	}
 
-	mAudioBufferInit(&context->buffer, context->samples, context->obtainedSpec.channels);
+	size_t destFrames = context->samples;
+#if !SDL_VERSION_ATLEAST(3, 0, 0)
+	// The callback treats a short read as an underrun, so the resampled
+	// buffer must be able to hold a full device period.
+	if (context->obtainedSpec.samples > destFrames) {
+		destFrames = context->obtainedSpec.samples;
+	}
+#endif
+	mAudioBufferInit(&context->buffer, destFrames, context->obtainedSpec.channels);
 	mAudioResamplerInit(&context->resampler, mINTERPOLATOR_SINC);
+	context->lastFrame[0] = 0;
+	context->lastFrame[1] = 0;
+	context->fadeInPos = 0;
+	context->starved = false;
+	context->underruns = 0;
 	mAudioResamplerSetDestination(&context->resampler, &context->buffer, context->obtainedSpec.freq);
 
 	if (!context->volumeSet) {
@@ -158,6 +171,49 @@ static void _mSDLApplyAudioGain(int16_t* samples, int sampleCount, int gain) {
 	}
 }
 
+// Length of the click-free ramps used when the device runs dry and when
+// playback resumes (~2 ms at 44.1 kHz).
+#define mSDL_AUDIO_FADE_FRAMES 96
+
+static void _mSDLAudioFadeIn(struct mSDLAudio* context, int16_t* samples, size_t frames, unsigned channels) {
+	size_t i;
+	for (i = 0; i < frames && context->fadeInPos < mSDL_AUDIO_FADE_FRAMES; ++i, ++context->fadeInPos) {
+		unsigned c;
+		for (c = 0; c < channels; ++c) {
+			int32_t s = samples[i * channels + c];
+			samples[i * channels + c] = (int16_t) ((s * (int32_t) context->fadeInPos) / mSDL_AUDIO_FADE_FRAMES);
+		}
+	}
+}
+
+static void _mSDLAudioRemember(struct mSDLAudio* context, const int16_t* samples, size_t frames, unsigned channels) {
+	if (!frames) {
+		return;
+	}
+	unsigned c;
+	for (c = 0; c < channels && c < 2; ++c) {
+		context->lastFrame[c] = samples[(frames - 1) * channels + c];
+	}
+}
+
+// Writes a ramp from the last emitted frame down to silence instead of
+// letting the waveform jump straight to zero (which is what produces the
+// audible "crackle" when the emulation thread falls behind).
+static size_t _mSDLAudioFadeOut(struct mSDLAudio* context, int16_t* out, size_t frames, unsigned channels) {
+	size_t n = frames < mSDL_AUDIO_FADE_FRAMES ? frames : mSDL_AUDIO_FADE_FRAMES;
+	size_t i;
+	for (i = 0; i < n; ++i) {
+		unsigned c;
+		for (c = 0; c < channels; ++c) {
+			int32_t s = c < 2 ? context->lastFrame[c] : 0;
+			out[i * channels + c] = (int16_t) ((s * (int32_t) (n - 1 - i)) / (int32_t) n);
+		}
+	}
+	context->lastFrame[0] = 0;
+	context->lastFrame[1] = 0;
+	return n;
+}
+
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 static void _mSDLAudioCallback(void* context, SDL_AudioStream* stream, int additionalLen, int len) {
 	UNUSED(additionalLen);
@@ -175,50 +231,118 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	}
 	struct mAudioBuffer* buffer = audioContext->core->getAudioBuffer(audioContext->core);
 	unsigned sampleRate = audioContext->core->audioSampleRate(audioContext->core);
+	unsigned channels = audioContext->obtainedSpec.channels;
 	double fauxClock = 1;
+	bool hold = false;
+	if (audioContext->sync && audioContext->sync->fpsTarget > 0 && audioContext->core) {
+		fauxClock = mCoreCalculateFramerateRatio(audioContext->core, audioContext->sync->fpsTarget);
+	}
+	double effectiveRate = sampleRate / fauxClock;
 	if (audioContext->sync) {
-		if (audioContext->sync->fpsTarget > 0 && audioContext->core) {
-			fauxClock = mCoreCalculateFramerateRatio(audioContext->core, audioContext->sync->fpsTarget);
-		}
+		double toSource = sampleRate / (fauxClock * audioContext->obtainedSpec.freq);
 		mCoreSyncLockAudio(audioContext->sync);
-		audioContext->sync->audioHighWater = audioContext->samples + audioContext->resampler.highWaterMark + audioContext->resampler.lowWaterMark + (audioContext->samples >> 6);
-		audioContext->sync->audioHighWater *= sampleRate / (fauxClock * audioContext->obtainedSpec.freq);
+		// The emulation thread blocks once this much audio is queued, so this
+		// is how far emulation may run ahead of the speakers. The jitter
+		// buffer widens it so a slow netplay step (rollback re-simulation,
+		// waiting on a peer) drains queued audio instead of starving the
+		// device.
+		audioContext->sync->audioHighWater = audioContext->samples + audioContext->jitterSamples + audioContext->resampler.highWaterMark + audioContext->resampler.lowWaterMark + (audioContext->samples >> 6);
+		audioContext->sync->audioHighWater *= toSource;
 
-		if (audioContext->resampler.source) {
-			size_t destSize = mAudioBufferCapacity(audioContext->resampler.source);
-			if (audioContext->sync->audioHighWater >= destSize) {
-				audioContext->sync->audioHighWater = destSize;
+		size_t srcCapacity = mAudioBufferCapacity(buffer);
+		size_t maxHighWater = srcCapacity > 64 ? srcCapacity - 64 : srcCapacity;
+		if (audioContext->sync->audioHighWater > maxHighWater) {
+			audioContext->sync->audioHighWater = maxHighWater;
+		}
+
+		// After running dry, wait until half of the jitter buffer has been
+		// refilled before resuming. One clean gap sounds far better than a
+		// burst of tiny underruns while emulation hovers at the edge.
+		if (audioContext->starved && audioContext->jitterSamples) {
+			size_t resumeLevel = (size_t) ((audioContext->jitterSamples / 2) * toSource);
+			if (resumeLevel > audioContext->sync->audioHighWater / 2) {
+				resumeLevel = audioContext->sync->audioHighWater / 2;
+			}
+			hold = mAudioBufferAvailable(buffer) < resumeLevel;
+		}
+
+		if (!hold && audioContext->jitterSamples) {
+			size_t srcAvail = mAudioBufferAvailable(buffer);
+			double jitterInSource = audioContext->jitterSamples * toSource;
+			double lowTarget = (double) audioContext->sync->audioHighWater - jitterInSource * 0.25;
+			if (jitterInSource > 1.0 && (double) srcAvail < lowTarget) {
+				double deficit = (lowTarget - (double) srcAvail) / (jitterInSource * 0.75);
+				if (deficit > 1.0) {
+					deficit = 1.0;
+				}
+				effectiveRate *= 1.0 - 0.01 * deficit;
 			}
 		}
 	}
-	mAudioResamplerSetSource(&audioContext->resampler, buffer, sampleRate / fauxClock, true);
-	mAudioResamplerProcess(&audioContext->resampler);
+	if (!hold) {
+		mAudioResamplerSetSource(&audioContext->resampler, buffer, effectiveRate, true);
+		mAudioResamplerProcess(&audioContext->resampler);
+	}
 	if (audioContext->sync) {
 		mCoreSyncConsumeAudio(audioContext->sync);
 	}
 	int gain = audioContext->muted ? 0 : audioContext->volume;
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 	int16_t data[2048];
-	while (len > 0) {
+	size_t frameBytes = channels * sizeof(int16_t);
+	while (len > 0 && !hold) {
 		int thisRead = sizeof(data);
 		if (len < thisRead) {
 			thisRead = len;
 		}
-		int available = mAudioBufferRead(&audioContext->buffer, data, thisRead / 4) * 4;
-		if (!available) {
+		size_t frames = mAudioBufferRead(&audioContext->buffer, data, thisRead / frameBytes);
+		if (!frames) {
 			break;
 		}
-		_mSDLApplyAudioGain(data, available / (int) sizeof(int16_t), gain);
-		SDL_PutAudioStreamData(stream, data, available);
-		len -= available;
+		audioContext->starved = false;
+		_mSDLApplyAudioGain(data, (int) (frames * channels), gain);
+		_mSDLAudioFadeIn(audioContext, data, frames, channels);
+		_mSDLAudioRemember(audioContext, data, frames, channels);
+		SDL_PutAudioStreamData(stream, data, (int) (frames * frameBytes));
+		len -= (int) (frames * frameBytes);
+	}
+	if (len > 0) {
+		if (!audioContext->starved) {
+			audioContext->starved = true;
+			++audioContext->underruns;
+			size_t maxFrames = len / frameBytes;
+			if (maxFrames > sizeof(data) / frameBytes) {
+				maxFrames = sizeof(data) / frameBytes;
+			}
+			size_t tail = _mSDLAudioFadeOut(audioContext, data, maxFrames, channels);
+			if (tail) {
+				SDL_PutAudioStreamData(stream, data, (int) (tail * frameBytes));
+			}
+		}
+		audioContext->fadeInPos = 0;
 	}
 #else
-	len /= 2 * audioContext->obtainedSpec.channels;
-	int available = mAudioBufferRead(&audioContext->buffer, (int16_t*) data, len);
-	_mSDLApplyAudioGain((int16_t*) data, available * audioContext->obtainedSpec.channels, gain);
-
-	if (available < len) {
-		memset(((short*) data) + audioContext->obtainedSpec.channels * available, 0, (len - available) * audioContext->obtainedSpec.channels * sizeof(short));
+	int16_t* out = (int16_t*) data;
+	size_t frames = len / (2 * channels);
+	size_t available = 0;
+	if (!hold) {
+		available = mAudioBufferRead(&audioContext->buffer, out, frames);
+	}
+	if (available) {
+		audioContext->starved = false;
+		_mSDLApplyAudioGain(out, (int) (available * channels), gain);
+		_mSDLAudioFadeIn(audioContext, out, available, channels);
+		_mSDLAudioRemember(audioContext, out, available, channels);
+	}
+	if (available < frames) {
+		size_t tail = 0;
+		if (!audioContext->starved) {
+			audioContext->starved = true;
+			++audioContext->underruns;
+			tail = _mSDLAudioFadeOut(audioContext, out + available * channels, frames - available, channels);
+		}
+		memset(out + (available + tail) * channels, 0, (frames - available - tail) * channels * sizeof(int16_t));
+		audioContext->fadeInPos = 0;
 	}
 #endif
 }

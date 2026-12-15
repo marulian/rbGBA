@@ -108,6 +108,7 @@ struct UiSettings {
 	int netplayDelay = 1;
 	int netplayMaxRollback = 6;
 	int netplayRunAhead = 0;
+	int netplayAudioBufferMs = 80; // audio jitter buffer, absorbs rollback/stall hitches
 	bool netplayMixedRoms = false;
 	std::string netplayRemoteRom;
 	std::string netplaySlotRoms[mCORE_NETPLAY_MAX_PLAYERS];
@@ -228,6 +229,7 @@ static void loadUiSettings(UiSettings& cfg) {
 		else if (k == "netplayDelay") cfg.netplayDelay = std::max(0, std::min(6, atoi(v.c_str())));
 		else if (k == "netplayMaxRollback") cfg.netplayMaxRollback = std::max(1, std::min(mCORE_NETPLAY_MAX_ROLLBACK, atoi(v.c_str())));
 		else if (k == "netplayRunAhead") cfg.netplayRunAhead = std::max(0, std::min(mCORE_NETPLAY_MAX_RUN_AHEAD, atoi(v.c_str())));
+		else if (k == "netplayAudioBufferMs") cfg.netplayAudioBufferMs = std::max(0, std::min(250, atoi(v.c_str())));
 		else if (k == "netplayMixedRoms") cfg.netplayMixedRoms = (atoi(v.c_str()) != 0);
 		else if (k == "netplayRemoteRom") cfg.netplayRemoteRom = v;
 		else if (k == "netplayRequestedSlot") cfg.netplayRequestedSlot = std::max(0, std::min(3, atoi(v.c_str())));
@@ -296,6 +298,7 @@ static void saveUiSettings(const UiSettings& cfg) {
 	fprintf(f, "netplayDelay=%d\n", cfg.netplayDelay);
 	fprintf(f, "netplayMaxRollback=%d\n", cfg.netplayMaxRollback);
 	fprintf(f, "netplayRunAhead=%d\n", cfg.netplayRunAhead);
+	fprintf(f, "netplayAudioBufferMs=%d\n", cfg.netplayAudioBufferMs);
 	fprintf(f, "netplayMixedRoms=%d\n", cfg.netplayMixedRoms ? 1 : 0);
 	fprintf(f, "netplayRemoteRom=%s\n", cfg.netplayRemoteRom.c_str());
 	fprintf(f, "netplayRequestedSlot=%d\n", cfg.netplayRequestedSlot);
@@ -890,6 +893,7 @@ static void stopSession(AppRuntime& app, bool fromCoreExit) {
 	mCoreThreadJoin(&app.thread);
 
 	mSDLPauseAudio(&app.audio);
+	unsigned audioUnderruns = app.audio.underruns;
 	mSDLDeinitAudio(&app.audio);
 	memset(&app.audio, 0, sizeof(app.audio));
 	mSDLDetachPlayer(&app.events, &app.player);
@@ -900,14 +904,15 @@ static void stopSession(AppRuntime& app, bool fromCoreExit) {
 		} else if (fromCoreExit) {
 			setInfoBanner(app, "Netplay session ended.");
 		}
-		printf("Netplay stats: players=%d slot=%d frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu\n",
+		printf("Netplay stats: players=%d slot=%d frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu audioUnderruns=%u\n",
 		       app.netplayCtx.numPlayers,
 		       app.netplayCtx.localPlayer,
 		       app.netplayCtx.multi.frame,
 		       (unsigned long long) app.netplayCtx.rollbackCount,
 		       (unsigned long long) app.netplayCtx.rollbackFramesTotal,
 		       (unsigned long long) app.netplayCtx.desyncCount,
-		       (unsigned long long) app.netplayCtx.stallsCount);
+		       (unsigned long long) app.netplayCtx.stallsCount,
+		       audioUnderruns);
 	} else if (crashed) {
 		setErrorBanner(app, "Emulation stopped because the game crashed.");
 	}
@@ -1361,6 +1366,7 @@ static void finishNetplayHandshake(AppRuntime& app) {
 	memset(&app.audio, 0, sizeof(app.audio));
 	app.audio.samples = app.core->opts.audioBuffers;
 	app.audio.sampleRate = 44100;
+	app.audio.jitterSamples = (size_t) app.settings.netplayAudioBufferMs * app.audio.sampleRate / 1000;
 	applyAudioVolume(app);
 	if (!mSDLInitAudio(&app.audio, &app.thread)) {
 		mCoreThreadEnd(&app.thread);
@@ -1651,6 +1657,8 @@ static void renderNetplayTab(AppRuntime& app) {
 	ImGui::SliderInt("Max Rollback", &app.settings.netplayMaxRollback, 1, mCORE_NETPLAY_MAX_ROLLBACK, "%d frames");
 	ImGui::SliderInt("Netplay Run-Ahead", &app.settings.netplayRunAhead, 0, mCORE_NETPLAY_MAX_RUN_AHEAD, "%d frames");
 	ImGui::TextDisabled("Shadow run-ahead uses 2xN GBA cores on a dedicated thread.");
+	ImGui::SliderInt("Audio Buffer", &app.settings.netplayAudioBufferMs, 0, 250, "%d ms");
+	ImGui::TextDisabled("Extra audio queued during netplay so rollbacks and peer waits\ndo not crackle. Higher = smoother music, later sound effects.");
 
 	ImGui::Spacing();
 	ImGui::Checkbox("Paired / Mixed ROMs per Slot", &app.settings.netplayMixedRoms);
@@ -2389,6 +2397,10 @@ static void renderGameView(AppRuntime& app) {
 				if (app.netplayCtx.raInitialized) {
 					ImGui::SameLine();
 					ImGui::Text("| RA: %df", app.netplayCtx.config.runAheadFrames);
+				}
+				if (app.audio.underruns) {
+					ImGui::SameLine();
+					ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "| Audio gaps: %u", app.audio.underruns);
 				}
 			} else {
 				ImGui::Text("%.1f FPS", ImGui::GetIO().Framerate);

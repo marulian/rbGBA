@@ -361,6 +361,10 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 
 	renderer->audio.samples = renderer->core->opts.audioBuffers;
 	renderer->audio.sampleRate = 44100;
+	if (renderer->useNetplay) {
+		// ~80 ms jitter buffer so rollbacks / peer waits do not starve the device
+		renderer->audio.jitterSamples = renderer->audio.sampleRate * 80 / 1000;
+	}
 	thread.logger.logger = &_logger.d;
 
 	struct mCore* secondary = NULL;

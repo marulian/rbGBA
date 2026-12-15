@@ -37,6 +37,18 @@ struct mSDLAudio {
 	volatile int volume;
 	volatile bool muted;
 	bool volumeSet;
+
+	// Jitter buffer: extra audio (in output-rate sample frames) the emulation
+	// thread may queue ahead of the device. 0 keeps the classic ~1 device
+	// period of headroom. Used by netplay so rollbacks/stalls do not starve
+	// the device. Set before mSDLInitAudio.
+	size_t jitterSamples;
+
+	// Underrun concealment state (audio callback thread only)
+	int16_t lastFrame[2];
+	unsigned fadeInPos;
+	bool starved;
+	volatile unsigned underruns;
 };
 
 struct mCoreThread;
