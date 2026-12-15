@@ -22,8 +22,92 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  prepare-version:
+    name: Prepare Version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      should_build: ${{ steps.ver.outputs.should_build }}
+      should_release: ${{ steps.ver.outputs.should_release }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve or create release version tag
+        id: ver
+        run: |
+          set -euo pipefail
+
+          next_patch_tag() {
+            local last="$1"
+            local prefix=""
+            if [[ "$last" == v* ]]; then
+              prefix="v"
+              last="${last#v}"
+            fi
+            if [ -z "$last" ]; then
+              last="0.0.0"
+            fi
+            IFS='.' read -r maj min pat <<< "$last"
+            maj=${maj:-0}
+            min=${min:-0}
+            pat=${pat:-0}
+            pat=$((pat + 1))
+            local candidate="${prefix}${maj}.${min}.${pat}"
+            while git rev-parse -q --verify "refs/tags/${candidate}" >/dev/null 2>&1; do
+              pat=$((pat + 1))
+              candidate="${prefix}${maj}.${min}.${pat}"
+            done
+            echo "$candidate"
+          }
+
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+            SHOULD_BUILD="true"
+            SHOULD_RELEASE="true"
+          elif [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_REF:-}" = "refs/heads/master" ]; then
+            EXISTING_TAG=$(git tag --points-at HEAD | grep -E '^v?[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1 || true)
+            if [ -n "$EXISTING_TAG" ] && [ "${GITHUB_EVENT_NAME:-}" = "push" ]; then
+              echo "Commit is already tagged as ${EXISTING_TAG}; skipping duplicate master push build."
+              VERSION="$EXISTING_TAG"
+              SHOULD_BUILD="false"
+              SHOULD_RELEASE="false"
+            elif [ -n "$EXISTING_TAG" ]; then
+              VERSION="$EXISTING_TAG"
+              SHOULD_BUILD="true"
+              SHOULD_RELEASE="true"
+            else
+              LAST_TAG=$(git tag --list | grep -E '^v?[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1 || true)
+              NEW_TAG=$(next_patch_tag "$LAST_TAG")
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -a "$NEW_TAG" -m "rbGBA ${NEW_TAG}" "$GITHUB_SHA"
+              git push origin "refs/tags/${NEW_TAG}"
+              VERSION="$NEW_TAG"
+              SHOULD_BUILD="true"
+              SHOULD_RELEASE="true"
+            fi
+          else
+            LAST_TAG=$(git tag --list | grep -E '^v?[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1 || true)
+            NEXT_VER=$(next_patch_tag "$LAST_TAG")
+            VERSION="${NEXT_VER}-dev.${GITHUB_SHA:0:7}"
+            SHOULD_BUILD="true"
+            SHOULD_RELEASE="false"
+          fi
+
+          echo "Resolved version=${VERSION}, should_build=${SHOULD_BUILD}, should_release=${SHOULD_RELEASE}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+
   build-windows:
     name: Windows x64
+    needs: [prepare-version]
+    if: needs.prepare-version.outputs.should_build == 'true'
     runs-on: windows-2022
     defaults:
       run:
@@ -34,6 +118,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Setup MSVC x64 environment
         run: |
@@ -216,14 +301,12 @@ jobs:
           Write-Host "DLL audit passed ($($dlls.Count) imports verified)."
 
       - name: Package zip and smoke-test extracted binary
+        env:
+          VERSION: ${{ needs.prepare-version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $zipName = "rbGBA-$($env:GITHUB_REF_NAME)-windows-x64.zip"
-          } else {
-            $zipName = 'rbGBA-windows-x64.zip'
-          }
+          $zipName = "rbGBA-$($env:VERSION)-windows-x64.zip"
           $zipPath = "dist/$zipName"
           Compress-Archive -Path 'dist/rbGBA/*' -DestinationPath $zipPath -Force
 
@@ -242,12 +325,14 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rbGBA-windows-x64
+          name: rbGBA-${{ needs.prepare-version.outputs.version }}-windows-x64
           path: ${{ env.ZIP_PATH }}
           retention-days: 14
 
   build-linux-flatpak:
     name: Linux Flatpak (x64)
+    needs: [prepare-version]
+    if: needs.prepare-version.outputs.should_build == 'true'
     runs-on: ubuntu-24.04
 
     steps:
@@ -255,6 +340,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Install Flatpak build tools
         run: |
@@ -272,17 +358,15 @@ jobs:
           flatpak install --user --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
 
       - name: Build Flatpak and bundle
+        env:
+          VERSION: ${{ needs.prepare-version.outputs.version }}
         run: |
           set -euo pipefail
           flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=flatpak-repo flatpak-build packaging/linux/flatpak/io.github.marulian.rbGBA.yml
           flatpak-builder --run flatpak-build packaging/linux/flatpak/io.github.marulian.rbGBA.yml rbGBA --version
 
           mkdir -p dist
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            BUNDLE_NAME="rbGBA-${GITHUB_REF_NAME}-linux-x64.flatpak"
-          else
-            BUNDLE_NAME="rbGBA-linux-x64.flatpak"
-          fi
+          BUNDLE_NAME="rbGBA-${VERSION}-linux-x64.flatpak"
           flatpak build-bundle flatpak-repo "dist/${BUNDLE_NAME}" io.github.marulian.rbGBA
           echo "BUNDLE_PATH=dist/${BUNDLE_NAME}" >> "$GITHUB_ENV"
           ls -lh "dist/${BUNDLE_NAME}"
@@ -290,12 +374,14 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rbGBA-linux-flatpak
+          name: rbGBA-${{ needs.prepare-version.outputs.version }}-linux-flatpak
           path: ${{ env.BUNDLE_PATH }}
           retention-days: 14
 
   build-linux-tarball:
     name: Linux Tarball (x64)
+    needs: [prepare-version]
+    if: needs.prepare-version.outputs.should_build == 'true'
     runs-on: ubuntu-22.04
 
     steps:
@@ -303,6 +389,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Install Linux build dependencies
         run: |
@@ -444,13 +531,11 @@ jobs:
           done
 
       - name: Package tar.gz and smoke-test extracted binary
+        env:
+          VERSION: ${{ needs.prepare-version.outputs.version }}
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            TAR_NAME="rbGBA-${GITHUB_REF_NAME}-linux-x64.tar.gz"
-          else
-            TAR_NAME="rbGBA-linux-x64.tar.gz"
-          fi
+          TAR_NAME="rbGBA-${VERSION}-linux-x64.tar.gz"
           tar -C dist -czf "dist/${TAR_NAME}" rbGBA
 
           SMOKE_DIR="${RUNNER_TEMP}/rbgba-tar-smoke"
@@ -465,12 +550,14 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rbGBA-linux-tarball
+          name: rbGBA-${{ needs.prepare-version.outputs.version }}-linux-tarball
           path: ${{ env.TAR_PATH }}
           retention-days: 14
 
   build-linux-appimage:
     name: Linux AppImage (x64)
+    needs: [prepare-version]
+    if: needs.prepare-version.outputs.should_build == 'true'
     runs-on: ubuntu-22.04
 
     steps:
@@ -478,6 +565,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Install Linux build dependencies
         run: |
@@ -565,6 +653,8 @@ jobs:
           test -x build/sdl/rbGBA
 
       - name: Assemble AppDir and package AppImage
+        env:
+          VERSION: ${{ needs.prepare-version.outputs.version }}
         run: |
           set -euo pipefail
           rm -rf AppDir dist
@@ -627,11 +717,7 @@ jobs:
           curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
 
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            APPIMAGE_NAME="rbGBA-${GITHUB_REF_NAME}-linux-x64.AppImage"
-          else
-            APPIMAGE_NAME="rbGBA-linux-x64.AppImage"
-          fi
+          APPIMAGE_NAME="rbGBA-${VERSION}-linux-x64.AppImage"
           ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir "dist/${APPIMAGE_NAME}"
           chmod +x "dist/${APPIMAGE_NAME}"
           "./dist/${APPIMAGE_NAME}" --appimage-extract-and-run --version
@@ -642,12 +728,14 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rbGBA-linux-appimage
+          name: rbGBA-${{ needs.prepare-version.outputs.version }}-linux-appimage
           path: ${{ env.APPIMAGE_PATH }}
           retention-days: 14
 
   build-android:
     name: Android APK
+    needs: [prepare-version]
+    if: needs.prepare-version.outputs.should_build == 'true'
     runs-on: ubuntu-24.04
 
     steps:
@@ -655,6 +743,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -703,6 +792,7 @@ jobs:
 
       - name: Configure APK signing and build release APK
         env:
+          VERSION: ${{ needs.prepare-version.outputs.version }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -726,13 +816,8 @@ jobs:
             export RBGBA_KEY_PASSWORD="rbgbaci123"
           fi
 
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            VER_NAME="${GITHUB_REF_NAME#v}"
-            APK_NAME="rbGBA-${GITHUB_REF_NAME}-android.apk"
-          else
-            VER_NAME="0.3.0-${GITHUB_SHA:0:7}"
-            APK_NAME="rbGBA-android.apk"
-          fi
+          VER_NAME="${VERSION#v}"
+          APK_NAME="rbGBA-${VERSION}-android.apk"
           VER_CODE=$(git rev-list --count HEAD)
 
           gradle -p android :app:assembleRelease \
@@ -771,21 +856,22 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rbGBA-android
+          name: rbGBA-${{ needs.prepare-version.outputs.version }}-android
           path: ${{ env.APK_PATH }}
           retention-days: 14
 
   release:
     name: Publish GitHub Release
     needs:
+      - prepare-version
       - build-windows
       - build-linux-flatpak
       - build-linux-tarball
       - build-linux-appimage
       - build-android
     if: >-
-      github.event_name != 'pull_request' &&
-      (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/'))
+      needs.prepare-version.outputs.should_build == 'true' &&
+      needs.prepare-version.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
 
     steps:
@@ -793,6 +879,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
@@ -803,10 +890,12 @@ jobs:
       - name: Generate checksums and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare-version.outputs.version }}
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum * > SHA256SUMS.txt
+          sha256sum * > /tmp/SHA256SUMS.txt
+          mv /tmp/SHA256SUMS.txt "rbGBA-${VERSION}-SHA256SUMS.txt"
           cd ..
 
           SHORT_SHA="${GITHUB_SHA:0:7}"
@@ -814,33 +903,27 @@ jobs:
           BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
 
           cat << EOF > release-notes.md
-          ### rbGBA Multi-Platform Build
+          ### rbGBA ${VERSION}
 
+          - **Tag:** \`${VERSION}\`
           - **Commit:** \`${SHORT_SHA}\` (${COMMIT_SUBJECT})
           - **Built:** ${BUILD_DATE}
 
           #### Downloads
-          - **Windows (x64):** \`rbGBA*-windows-x64.zip\` — Extract and run \`rbGBA.exe\`.
-          - **Linux (x64 — Recommended):** \`rbGBA*-linux-x64.flatpak\` — Install with \`flatpak install --user <file>.flatpak\` and run \`flatpak run io.github.marulian.rbGBA\`.
-          - **Linux (x64 — Portable Tarball):** \`rbGBA*-linux-x64.tar.gz\` — Extract and run \`./rbGBA\`.
-          - **Linux (x64 — AppImage):** \`rbGBA*-linux-x64.AppImage\` — \`chmod +x\` and run directly.
-          - **Android (Universal APK):** \`rbGBA*-android.apk\` — Sideload on \`arm64-v8a\`, \`armeabi-v7a\`, or \`x86_64\` (Android 8.0+).
+          - **Windows (x64):** \`rbGBA-${VERSION}-windows-x64.zip\` — Extract and run \`rbGBA.exe\`.
+          - **Linux (x64 — Recommended):** \`rbGBA-${VERSION}-linux-x64.flatpak\` — Install with \`flatpak install --user rbGBA-${VERSION}-linux-x64.flatpak\` and run \`flatpak run io.github.marulian.rbGBA\`.
+          - **Linux (x64 — Portable Tarball):** \`rbGBA-${VERSION}-linux-x64.tar.gz\` — Extract and run \`./rbGBA\`.
+          - **Linux (x64 — AppImage):** \`rbGBA-${VERSION}-linux-x64.AppImage\` — \`chmod +x\` and run directly.
+          - **Android (Universal APK):** \`rbGBA-${VERSION}-android.apk\` — Sideload on \`arm64-v8a\`, \`armeabi-v7a\`, or \`x86_64\` (Android 8.0+).
 
           #### SHA-256 Checksums
           \`\`\`
-          $(cat release-assets/SHA256SUMS.txt)
+          $(cat "release-assets/rbGBA-${VERSION}-SHA256SUMS.txt")
           \`\`\`
           EOF
 
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            TAG="${GITHUB_REF_NAME}"
-            TITLE="rbGBA ${TAG}"
-          else
-            TAG="latest"
-            TITLE="rbGBA Latest Build (master)"
-            git tag -f "$TAG" "$GITHUB_SHA"
-            git push origin "refs/tags/${TAG}" --force
-          fi
+          TAG="${VERSION}"
+          TITLE="rbGBA ${VERSION}"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
