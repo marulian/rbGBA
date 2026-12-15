@@ -65,6 +65,26 @@ jobs:
             echo "$candidate"
           }
 
+          resolve_next_version() {
+            local last="$1"
+            local file_ver=""
+            if [ -f VERSION ]; then
+              file_ver=$(tr -d '[:space:]' < VERSION)
+            fi
+            local candidate=""
+            if [[ "$file_ver" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              if [ -z "$last" ] || { [ "$(printf '%s\n%s\n' "$last" "$file_ver" | sort -V | tail -n 1)" = "$file_ver" ] && [ "$file_ver" != "$last" ]; }; then
+                if ! git rev-parse -q --verify "refs/tags/${file_ver}" >/dev/null 2>&1; then
+                  candidate="$file_ver"
+                fi
+              fi
+            fi
+            if [ -z "$candidate" ]; then
+              candidate=$(next_patch_tag "$last")
+            fi
+            echo "$candidate"
+          }
+
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
             VERSION="${GITHUB_REF_NAME}"
             SHOULD_BUILD="true"
@@ -82,7 +102,7 @@ jobs:
               SHOULD_RELEASE="true"
             else
               LAST_TAG=$(git tag --list | grep -E '^v?[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1 || true)
-              NEW_TAG=$(next_patch_tag "$LAST_TAG")
+              NEW_TAG=$(resolve_next_version "$LAST_TAG")
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               git tag -a "$NEW_TAG" -m "rbGBA ${NEW_TAG}" "$GITHUB_SHA"
@@ -93,7 +113,7 @@ jobs:
             fi
           else
             LAST_TAG=$(git tag --list | grep -E '^v?[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1 || true)
-            NEXT_VER=$(next_patch_tag "$LAST_TAG")
+            NEXT_VER=$(resolve_next_version "$LAST_TAG")
             VERSION="${NEXT_VER}-dev.${GITHUB_SHA:0:7}"
             SHOULD_BUILD="true"
             SHOULD_RELEASE="false"
