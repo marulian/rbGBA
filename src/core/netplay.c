@@ -21,6 +21,7 @@
 #include <stdio.h>
 
 #ifndef _WIN32
+#include <sched.h>
 #include <time.h>
 #endif
 
@@ -76,6 +77,35 @@ static uint64_t _nowMs(void) {
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) (ts.tv_nsec / 1000000ULL);
+#endif
+}
+
+static uint64_t _nowUs(void) {
+#ifdef _WIN32
+	static LARGE_INTEGER freq = {{0}};
+	if (freq.QuadPart == 0) {
+		QueryPerformanceFrequency(&freq);
+	}
+	if (freq.QuadPart > 0) {
+		LARGE_INTEGER now;
+		QueryPerformanceCounter(&now);
+		uint64_t q = (uint64_t) now.QuadPart;
+		uint64_t f = (uint64_t) freq.QuadPart;
+		return (q / f) * 1000000ULL + ((q % f) * 1000000ULL) / f;
+	}
+	return (uint64_t) GetTickCount64() * 1000ULL;
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t) ts.tv_sec * 1000000ULL + (uint64_t) (ts.tv_nsec / 1000ULL);
+#endif
+}
+
+static void _yieldCpu(void) {
+#ifdef _WIN32
+	SwitchToThread();
+#else
+	sched_yield();
 #endif
 }
 
@@ -944,6 +974,9 @@ bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplay
 	ctx->nextChecksumFrame = mCORE_NETPLAY_CHECKSUM_INTERVAL;
 	ctx->lastSentSchedFrame = UINT32_MAX;
 	ctx->lastInputSendMs = 0;
+	ctx->paceBaseUs = 0;
+	ctx->paceFrames = 0;
+	ctx->paceInitialized = false;
 
 	if (ctx->config.role == mNETPLAY_ROLE_CLIENT) {
 		int err = SocketResolveHost(ctx->config.joinHost, &ctx->peers[0].addr);
@@ -2620,6 +2653,68 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 		return false;
 	}
 
+	bool usePacer = (sync != NULL && !sync->audioWait);
+	if (usePacer) {
+		_drainPackets(ctx);
+		if (ctx->disconnected) {
+			return false;
+		}
+		double targetFps = (sync->fpsTarget > 0.f)
+		    ? (double) sync->fpsTarget
+		    : ((double) GBA_ARM7TDMI_FREQUENCY / (double) VIDEO_TOTAL_LENGTH);
+		double framePeriodUs = 1000000.0 / targetFps;
+		uint64_t nowUs = _nowUs();
+		if (!ctx->paceInitialized) {
+			ctx->paceBaseUs = nowUs;
+			ctx->paceFrames = 0;
+			ctx->paceInitialized = true;
+		}
+		uint64_t deadlineUs = ctx->paceBaseUs + (uint64_t) ((double) ctx->paceFrames * framePeriodUs + 0.5);
+		if (nowUs < deadlineUs) {
+			while (nowUs < deadlineUs) {
+				if (abortFlag && *abortFlag) {
+					return false;
+				}
+				if (ctx->lastSentSchedFrame != UINT32_MAX) {
+					uint64_t waitNowMs = _nowMs();
+					if (waitNowMs - ctx->lastInputSendMs >= 16) {
+						if (ctx->config.role == mNETPLAY_ROLE_HOST) {
+							_sendHostRelayPacket(ctx, -1, ctx->lastSentSchedFrame);
+						} else {
+							_sendClientInputPacket(ctx, ctx->lastSentSchedFrame);
+						}
+						ctx->lastInputSendMs = waitNowMs;
+					}
+				}
+				if (!_checkPeerTimeouts(ctx, _nowMs())) {
+					return false;
+				}
+				uint64_t remUs = deadlineUs - nowUs;
+				if (remUs > 2000ULL) {
+					int pollMs = (int) ((remUs - 1000ULL) / 1000ULL);
+					if (pollMs < 1) {
+						pollMs = 1;
+					} else if (pollMs > 2) {
+						pollMs = 2;
+					}
+					Socket reads[2] = { ctx->sock, INVALID_SOCKET };
+					SocketPoll(1, reads, NULL, NULL, pollMs);
+					_drainPackets(ctx);
+					return false;
+				}
+				_drainPackets(ctx);
+				if (ctx->disconnected) {
+					return false;
+				}
+				_yieldCpu();
+				nowUs = _nowUs();
+			}
+		} else if (nowUs > deadlineUs + 50000ULL) {
+			ctx->paceBaseUs = nowUs;
+			ctx->paceFrames = 0;
+		}
+	}
+
 	uint16_t liveKeys = mCoreNetplayGetLocalKeys(ctx);
 
 	_drainPackets(ctx);
@@ -2662,6 +2757,10 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 		}
 		minConf = _minConfirmedRemoteFrame(ctx);
 		if ((int64_t) curFrame - minConf > (int64_t) ctx->config.maxRollback) {
+			if (usePacer) {
+				ctx->paceBaseUs = _nowUs();
+				ctx->paceFrames = 0;
+			}
 			return false;
 		}
 	}
@@ -2684,11 +2783,19 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 	if (allHavePacket) {
 		int64_t advantage = (int64_t) curFrame - (int64_t) minLatest;
 		if (advantage >= 2) {
-			Socket reads[2] = { ctx->sock, INVALID_SOCKET };
-			SocketPoll(1, reads, NULL, NULL, 2);
-			_drainPackets(ctx);
-			if (ctx->disconnected) {
-				return false;
+			if (usePacer) {
+				ctx->paceBaseUs += 2000ULL;
+				_drainPackets(ctx);
+				if (ctx->disconnected) {
+					return false;
+				}
+			} else {
+				Socket reads[2] = { ctx->sock, INVALID_SOCKET };
+				SocketPoll(1, reads, NULL, NULL, 2);
+				_drainPackets(ctx);
+				if (ctx->disconnected) {
+					return false;
+				}
 			}
 		}
 	}
@@ -2898,6 +3005,9 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 		}
 	} else {
 		mCoreMultiGBAStepFrame(&ctx->multi, curKeys, false, false, sync);
+	}
+	if (usePacer) {
+		++ctx->paceFrames;
 	}
 	return true;
 }

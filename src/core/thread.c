@@ -482,6 +482,11 @@ bool mCoreThreadStart(struct mCoreThread* threadContext) {
 #endif
 
 	mCoreSyncLoadCoreOpts(&threadContext->impl->sync, &threadContext->core->opts);
+	if (threadContext->netplay) {
+		// Netplay paces itself on a monotonic frame clock while polling UDP;
+		// blocking mid-frame in mCoreSyncProduceAudio stalls networking.
+		threadContext->impl->sync.audioWait = false;
+	}
 
 	MutexLock(&threadContext->impl->stateMutex);
 	ThreadCreate(&threadContext->impl->thread, _mCoreThreadRun, threadContext);

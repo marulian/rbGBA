@@ -86,6 +86,8 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 	context->lastFrame[1] = 0;
 	context->fadeInPos = 0;
 	context->starved = false;
+	context->prebuffering = false;
+	context->rateSkew = 0.0;
 	context->underruns = 0;
 	mAudioResamplerSetDestination(&context->resampler, &context->buffer, context->obtainedSpec.freq);
 
@@ -96,6 +98,7 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 	if (threadContext) {
 		context->core = threadContext->core;
 		context->sync = &threadContext->impl->sync;
+		context->prebuffering = !context->sync->audioWait;
 
 		mSDLResumeAudio(context);
 	}
@@ -238,40 +241,92 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 		fauxClock = mCoreCalculateFramerateRatio(audioContext->core, audioContext->sync->fpsTarget);
 	}
 	double effectiveRate = sampleRate / fauxClock;
+	size_t periodFrames = audioContext->samples;
+#if !SDL_VERSION_ATLEAST(3, 0, 0)
+	if (audioContext->obtainedSpec.samples > 0) {
+		periodFrames = audioContext->obtainedSpec.samples;
+	}
+#endif
 	if (audioContext->sync) {
 		double toSource = sampleRate / (fauxClock * audioContext->obtainedSpec.freq);
 		mCoreSyncLockAudio(audioContext->sync);
-		// The emulation thread blocks once this much audio is queued, so this
-		// is how far emulation may run ahead of the speakers. The jitter
-		// buffer widens it so a slow netplay step (rollback re-simulation,
-		// waiting on a peer) drains queued audio instead of starving the
-		// device.
-		audioContext->sync->audioHighWater = audioContext->samples + audioContext->jitterSamples + audioContext->resampler.highWaterMark + audioContext->resampler.lowWaterMark + (audioContext->samples >> 6);
-		audioContext->sync->audioHighWater *= toSource;
+
+		size_t baseTarget = (size_t) ((periodFrames + audioContext->resampler.highWaterMark + audioContext->resampler.lowWaterMark + (periodFrames >> 6)) * toSource);
+		double jitterSrc = (double) audioContext->jitterSamples * toSource;
 
 		size_t srcCapacity = mAudioBufferCapacity(buffer);
 		size_t maxHighWater = srcCapacity > 64 ? srcCapacity - 64 : srcCapacity;
+		size_t maxTarget = srcCapacity > 256 ? (srcCapacity * 3) / 4 : maxHighWater;
+
+		// Coupled audioWait high-water mark (preserved for single-player / audioWait == true).
+		audioContext->sync->audioHighWater = baseTarget + (size_t) jitterSrc;
 		if (audioContext->sync->audioHighWater > maxHighWater) {
 			audioContext->sync->audioHighWater = maxHighWater;
+		}
+
+		bool decoupled = !audioContext->sync->audioWait;
+		size_t targetFill = baseTarget + (size_t) jitterSrc;
+		if (targetFill > maxTarget) {
+			targetFill = maxTarget;
+		}
+		size_t srcAvail = mAudioBufferAvailable(buffer);
+
+		// In decoupled mode (e.g. netplay), hold silent until the initial
+		// jitter buffer is filled so playback starts with full cushion.
+		if (audioContext->prebuffering) {
+			if (srcAvail < targetFill) {
+				hold = true;
+			} else {
+				audioContext->prebuffering = false;
+			}
 		}
 
 		// After running dry, wait until half of the jitter buffer has been
 		// refilled before resuming. One clean gap sounds far better than a
 		// burst of tiny underruns while emulation hovers at the edge.
-		if (audioContext->starved && audioContext->jitterSamples) {
-			size_t resumeLevel = (size_t) ((audioContext->jitterSamples / 2) * toSource);
-			if (resumeLevel > audioContext->sync->audioHighWater / 2) {
+		if (!hold && audioContext->starved && (decoupled || audioContext->jitterSamples)) {
+			size_t resumeLevel = baseTarget + (size_t) (jitterSrc * 0.5);
+			if (resumeLevel > targetFill) {
+				resumeLevel = targetFill;
+			}
+			if (audioContext->sync->audioWait && resumeLevel > audioContext->sync->audioHighWater / 2) {
 				resumeLevel = audioContext->sync->audioHighWater / 2;
 			}
-			hold = mAudioBufferAvailable(buffer) < resumeLevel;
+			hold = srcAvail < resumeLevel;
 		}
 
-		if (!hold && audioContext->jitterSamples) {
-			size_t srcAvail = mAudioBufferAvailable(buffer);
-			double jitterInSource = audioContext->jitterSamples * toSource;
-			double lowTarget = (double) audioContext->sync->audioHighWater - jitterInSource * 0.25;
-			if (jitterInSource > 1.0 && (double) srcAvail < lowTarget) {
-				double deficit = (lowTarget - (double) srcAvail) / (jitterInSource * 0.75);
+		if (!hold && decoupled) {
+			double controlSpan = jitterSrc > (double) baseTarget ? jitterSrc : (double) baseTarget;
+			if (controlSpan < 1.0) {
+				controlSpan = 1.0;
+			}
+			size_t maxFill = targetFill + (size_t) (controlSpan * 1.5);
+			if (maxFill > maxHighWater) {
+				maxFill = maxHighWater;
+			}
+			// Emergency overflow valve if emulation bursts far ahead of audio.
+			if (srcAvail > maxFill && srcAvail > targetFill) {
+				size_t drop = srcAvail - targetFill;
+				mAudioBufferRead(buffer, NULL, drop);
+				audioContext->resampler.timestamp = 0;
+				srcAvail = mAudioBufferAvailable(buffer);
+			}
+
+			// Bidirectional DRC with EMA smoothing: gently speed up or slow down
+			// resampling (up to +/-1.5%) to absorb clock/network drift silently.
+			double error = (double) srcAvail - (double) targetFill;
+			double rawSkew = (error / controlSpan) * 0.015;
+			if (rawSkew > 0.015) {
+				rawSkew = 0.015;
+			} else if (rawSkew < -0.015) {
+				rawSkew = -0.015;
+			}
+			audioContext->rateSkew += (rawSkew - audioContext->rateSkew) * 0.15;
+			effectiveRate *= 1.0 + audioContext->rateSkew;
+		} else if (!hold && audioContext->jitterSamples) {
+			double lowTarget = (double) audioContext->sync->audioHighWater - jitterSrc * 0.25;
+			if (jitterSrc > 1.0 && (double) srcAvail < lowTarget) {
+				double deficit = (lowTarget - (double) srcAvail) / (jitterSrc * 0.75);
 				if (deficit > 1.0) {
 					deficit = 1.0;
 				}
@@ -307,8 +362,9 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 		len -= (int) (frames * frameBytes);
 	}
 	if (len > 0) {
-		if (!audioContext->starved) {
+		if (!audioContext->prebuffering && !audioContext->starved) {
 			audioContext->starved = true;
+			audioContext->rateSkew = 0.0;
 			++audioContext->underruns;
 			size_t maxFrames = len / frameBytes;
 			if (maxFrames > sizeof(data) / frameBytes) {
@@ -336,8 +392,9 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	}
 	if (available < frames) {
 		size_t tail = 0;
-		if (!audioContext->starved) {
+		if (!audioContext->prebuffering && !audioContext->starved) {
 			audioContext->starved = true;
+			audioContext->rateSkew = 0.0;
 			++audioContext->underruns;
 			tail = _mSDLAudioFadeOut(audioContext, out + available * channels, frames - available, channels);
 		}

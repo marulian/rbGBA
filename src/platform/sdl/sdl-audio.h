@@ -44,10 +44,12 @@ struct mSDLAudio {
 	// the device. Set before mSDLInitAudio.
 	size_t jitterSamples;
 
-	// Underrun concealment state (audio callback thread only)
+	// Underrun concealment & decoupled DRC state (audio callback thread only)
 	int16_t lastFrame[2];
 	unsigned fadeInPos;
 	bool starved;
+	bool prebuffering;
+	double rateSkew;
 	volatile unsigned underruns;
 };
 

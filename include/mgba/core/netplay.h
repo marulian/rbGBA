@@ -226,6 +226,10 @@ struct mCoreNetplayContext {
 	uint32_t lastSentSchedFrame;
 	uint64_t lastInputSendMs;
 
+	uint64_t paceBaseUs;
+	uint64_t paceFrames;
+	bool paceInitialized;
+
 	struct mCoreMultiGBA raMulti;
 	bool raInitialized;
 	bool raSynced;
