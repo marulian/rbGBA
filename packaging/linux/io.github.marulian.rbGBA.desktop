@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=rbGBA
+GenericName=Game Boy Advance Emulator
+Comment=Game Boy Advance emulator with rollback netplay and run-ahead
+Exec=rbGBA %f
+Icon=io.github.marulian.rbGBA
+Terminal=false
+Categories=Game;Emulator;
+MimeType=application/x-gameboy-advance-rom;application/x-agb-rom;application/x-gba-rom;application/x-gameboy-rom;application/x-gameboy-color-rom;
+Keywords=emulator;gba;gbc;gb;Game Boy Advance;netplay;rollback;
+StartupWMClass=rbGBA

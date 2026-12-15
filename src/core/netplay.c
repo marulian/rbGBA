@@ -588,7 +588,7 @@ uint32_t mCoreMultiGBASnapshotChecksum(const struct mCoreMultiGBASnapshot* snap)
 			crc = crc32(crc, snap->savedata[i], snap->savedataSize[i]);
 		}
 		int64_t rtcData[2] = { snap->rtcLastLatch[i], snap->rtcOffset[i] };
-		crc = crc32(crc, rtcData, sizeof(rtcData));
+		crc = crc32(crc, (const uint8_t*) rtcData, sizeof(rtcData));
 	}
 	return crc;
 }
@@ -615,7 +615,7 @@ uint32_t mCoreMultiGBAChecksum(struct mCoreMultiGBA* multi) {
 			}
 		}
 		int64_t rtcData[2] = { (int64_t) gba->memory.hw.rtc.lastLatch, (int64_t) gba->memory.hw.rtc.offset };
-		crc = crc32(crc, rtcData, sizeof(rtcData));
+		crc = crc32(crc, (const uint8_t*) rtcData, sizeof(rtcData));
 	}
 	return crc;
 }
@@ -1239,7 +1239,7 @@ static void _advanceVerifiedInputHash(struct mCoreNetplayContext* ctx, uint32_t 
 				const struct mCoreNetplayRemoteSlot* rslot = &ctx->remoteInputs[s][f % mCORE_NETPLAY_INPUT_RING];
 				k = (rslot->confirmed && rslot->frameTag == f) ? rslot->actualKeys : 0;
 			}
-			ctx->verifiedInputHash[s] = crc32(ctx->verifiedInputHash[s], &k, sizeof(k));
+			ctx->verifiedInputHash[s] = crc32(ctx->verifiedInputHash[s], (const uint8_t*) &k, sizeof(k));
 		}
 		ctx->verifiedInputHashFrame = f + 1;
 		if (((f + 1) % mCORE_NETPLAY_CHECKSUM_INTERVAL) == 0) {
