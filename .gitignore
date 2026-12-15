@@ -10,6 +10,17 @@
 /.worktrees
 /.vs
 /out
+/deps
+/dist
+/AppDir
+/flatpak-build
+/flatpak-repo
+/.flatpak-builder
+/android/third-party
+/android/.gradle
+/android/app/build
+/android/app/.cxx
+/android/local.properties
 
 # Build files
 *.a

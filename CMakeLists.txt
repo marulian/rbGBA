@@ -347,8 +347,10 @@ find_function(localtime_r)
 
 find_function(realpath)
 
-if(ANDROID AND ANDROID_NDK_MAJOR GREATER 13)
+if(ANDROID AND ANDROID_PLATFORM_LEVEL GREATER_EQUAL 26)
 	list(APPEND FUNCTION_DEFINES HAVE_STRTOF_L)
+elseif(ANDROID)
+	find_function(strtof_l)
 elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	# The strtof_l on Linux not actually exposed nor actually strtof_l
 	find_function(strtof_l)
@@ -700,11 +702,15 @@ elseif(USE_ZLIB)
 		${CMAKE_CURRENT_SOURCE_DIR}/src/third-party/zlib/contrib/minizip/zip.c)
 	include_directories(AFTER ${CMAKE_CURRENT_SOURCE_DIR}/src/third-party/zlib/contrib)
 	if(NOT MSVC)
+		set(MINIZIP_FLAGS "-Wno-unused-parameter -Wno-implicit-function-declaration")
+		if(ANDROID)
+			set(MINIZIP_FLAGS "${MINIZIP_FLAGS} -DMINIZIP_FOPEN_NO_64")
+		endif()
 		set_source_files_properties(
 			${CMAKE_CURRENT_SOURCE_DIR}/src/third-party/zlib/contrib/minizip/ioapi.c
 			${CMAKE_CURRENT_SOURCE_DIR}/src/third-party/zlib/contrib/minizip/unzip.c
 			${CMAKE_CURRENT_SOURCE_DIR}/src/third-party/zlib/contrib/minizip/zip.c
-			PROPERTIES COMPILE_FLAGS "-Wno-unused-parameter -Wno-implicit-function-declaration")
+			PROPERTIES COMPILE_FLAGS "${MINIZIP_FLAGS}")
 	endif()
 endif()
 

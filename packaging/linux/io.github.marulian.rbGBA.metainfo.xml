@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component type="desktop-application">
+  <id>io.github.marulian.rbGBA</id>
+  <name>rbGBA</name>
+  <summary>Game Boy Advance emulator with rollback netplay and run-ahead</summary>
+  <developer id="io.github.marulian">
+    <name>rbGBA Contributors (based on mGBA by Jeffrey Pfau)</name>
+  </developer>
+  <launchable type="desktop-id">io.github.marulian.rbGBA.desktop</launchable>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MPL-2.0</project_license>
+  <description>
+    <p>rbGBA is a fork of mGBA featuring a built-in Dear ImGui desktop UI, 2-4 player rollback netplay with shadow run-ahead, and low-latency single-player run-ahead for Game Boy Advance, Game Boy, and Game Boy Color games.</p>
+  </description>
+  <url type="homepage">https://github.com/marulian/rbGBA</url>
+  <url type="bugtracker">https://github.com/marulian/rbGBA/issues</url>
+  <url type="vcs-browser">https://github.com/marulian/rbGBA</url>
+  <categories>
+    <category>Game</category>
+    <category>Emulator</category>
+  </categories>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>gamepad</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>rbGBA</binary>
+    <mediatype>application/x-gameboy-advance-rom</mediatype>
+    <mediatype>application/x-agb-rom</mediatype>
+    <mediatype>application/x-gba-rom</mediatype>
+    <mediatype>application/x-gameboy-rom</mediatype>
+    <mediatype>application/x-gameboy-color-rom</mediatype>
+  </provides>
+  <keywords>
+    <keyword>emulator</keyword>
+    <keyword>gba</keyword>
+    <keyword>Game Boy Advance</keyword>
+    <keyword>netplay</keyword>
+    <keyword>rollback</keyword>
+  </keywords>
+</component>
