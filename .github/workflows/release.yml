@@ -330,10 +330,18 @@ jobs:
           retention-days: 14
 
   build-linux-flatpak:
-    name: Linux Flatpak (x64)
+    name: Linux Flatpak (${{ matrix.arch }})
     needs: [prepare-version]
     if: needs.prepare-version.outputs.should_build == 'true'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - name: Checkout repository
@@ -360,13 +368,14 @@ jobs:
       - name: Build Flatpak and bundle
         env:
           VERSION: ${{ needs.prepare-version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=flatpak-repo flatpak-build packaging/linux/flatpak/io.github.marulian.rbGBA.yml
           flatpak-builder --run flatpak-build packaging/linux/flatpak/io.github.marulian.rbGBA.yml rbGBA --version
 
           mkdir -p dist
-          BUNDLE_NAME="rbGBA-${VERSION}-linux-x64.flatpak"
+          BUNDLE_NAME="rbGBA-${VERSION}-linux-${ARCH}.flatpak"
           flatpak build-bundle flatpak-repo "dist/${BUNDLE_NAME}" io.github.marulian.rbGBA
           echo "BUNDLE_PATH=dist/${BUNDLE_NAME}" >> "$GITHUB_ENV"
           ls -lh "dist/${BUNDLE_NAME}"
@@ -374,15 +383,23 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rbGBA-${{ needs.prepare-version.outputs.version }}-linux-flatpak
+          name: rbGBA-${{ needs.prepare-version.outputs.version }}-linux-${{ matrix.arch }}-flatpak
           path: ${{ env.BUNDLE_PATH }}
           retention-days: 14
 
   build-linux-tarball:
-    name: Linux Tarball (x64)
+    name: Linux Tarball (${{ matrix.arch }})
     needs: [prepare-version]
     if: needs.prepare-version.outputs.should_build == 'true'
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - name: Checkout repository
@@ -406,7 +423,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: deps
-          key: linux-x64-ubuntu2204-deps-sdl2-2.30.11-epoxy-d1f952c4565c
+          key: linux-${{ matrix.arch }}-ubuntu2204-deps-sdl2-2.30.11-epoxy-d1f952c4565c
 
       - name: Build portable SDL2 and libepoxy
         if: steps.deps-cache.outputs.cache-hit != 'true'
@@ -452,10 +469,11 @@ jobs:
       - name: Configure and build rbGBA
         run: |
           set -euo pipefail
-          export PKG_CONFIG_PATH="$PWD/deps/sdl2/lib/pkgconfig:$PWD/deps/epoxy/lib/x86_64-linux-gnu/pkgconfig:$PWD/deps/epoxy/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          MULTIARCH=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+          export PKG_CONFIG_PATH="$PWD/deps/sdl2/lib/pkgconfig:$PWD/deps/epoxy/lib/${MULTIARCH}/pkgconfig:$PWD/deps/epoxy/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           EPOXY_LIBDIR="$PWD/deps/epoxy/lib"
-          if [ -d "$PWD/deps/epoxy/lib/x86_64-linux-gnu" ]; then
-            EPOXY_LIBDIR="$PWD/deps/epoxy/lib/x86_64-linux-gnu"
+          if [ -d "$PWD/deps/epoxy/lib/${MULTIARCH}" ]; then
+            EPOXY_LIBDIR="$PWD/deps/epoxy/lib/${MULTIARCH}"
           fi
 
           cmake -B build -G Ninja \
@@ -494,10 +512,11 @@ jobs:
           strip --strip-unneeded "${STAGE}/rbGBA"
           patchelf --set-rpath '$ORIGIN/lib' "${STAGE}/rbGBA"
 
+          MULTIARCH=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
           cp -L deps/sdl2/lib/libSDL2-2.0.so.0 "${STAGE}/lib/libSDL2-2.0.so.0"
           strip --strip-unneeded "${STAGE}/lib/libSDL2-2.0.so.0"
-          if [ -f deps/epoxy/lib/x86_64-linux-gnu/libepoxy.so.0 ]; then
-            cp -L deps/epoxy/lib/x86_64-linux-gnu/libepoxy.so.0 "${STAGE}/lib/libepoxy.so.0"
+          if [ -f "deps/epoxy/lib/${MULTIARCH}/libepoxy.so.0" ]; then
+            cp -L "deps/epoxy/lib/${MULTIARCH}/libepoxy.so.0" "${STAGE}/lib/libepoxy.so.0"
           else
             cp -L deps/epoxy/lib/libepoxy.so.0 "${STAGE}/lib/libepoxy.so.0"
           fi
@@ -512,7 +531,7 @@ jobs:
           cp res/licenses/inih.txt "${STAGE}/licenses/inih.txt"
           cp src/third-party/zlib/LICENSE "${STAGE}/licenses/zlib-LICENSE.txt"
 
-          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libxcb\.so\.1|libXau\.so\.6|libXdmcp\.so\.6|libbsd\.so\.0|libmd\.so\.0|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
+          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|ld-linux-aarch64\.so\.1|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libxcb\.so\.1|libXau\.so\.6|libXdmcp\.so\.6|libbsd\.so\.0|libmd\.so\.0|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
           for bin in "${STAGE}/rbGBA" "${STAGE}/lib/libSDL2-2.0.so.0" "${STAGE}/lib/libepoxy.so.0"; do
             echo "Auditing $bin:"
             ldd "$bin"
@@ -533,9 +552,10 @@ jobs:
       - name: Package tar.gz and smoke-test extracted binary
         env:
           VERSION: ${{ needs.prepare-version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          TAR_NAME="rbGBA-${VERSION}-linux-x64.tar.gz"
+          TAR_NAME="rbGBA-${VERSION}-linux-${ARCH}.tar.gz"
           tar -C dist -czf "dist/${TAR_NAME}" rbGBA
 
           SMOKE_DIR="${RUNNER_TEMP}/rbgba-tar-smoke"
@@ -550,15 +570,25 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rbGBA-${{ needs.prepare-version.outputs.version }}-linux-tarball
+          name: rbGBA-${{ needs.prepare-version.outputs.version }}-linux-${{ matrix.arch }}-tarball
           path: ${{ env.TAR_PATH }}
           retention-days: 14
 
   build-linux-appimage:
-    name: Linux AppImage (x64)
+    name: Linux AppImage (${{ matrix.arch }})
     needs: [prepare-version]
     if: needs.prepare-version.outputs.should_build == 'true'
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            appimage_arch: x86_64
+            runner: ubuntu-22.04
+          - arch: arm64
+            appimage_arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - name: Checkout repository
@@ -582,7 +612,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: deps
-          key: linux-x64-ubuntu2204-deps-sdl2-2.30.11-epoxy-d1f952c4565c
+          key: linux-${{ matrix.arch }}-ubuntu2204-deps-sdl2-2.30.11-epoxy-d1f952c4565c
 
       - name: Build portable SDL2 and libepoxy
         if: steps.deps-cache.outputs.cache-hit != 'true'
@@ -628,9 +658,10 @@ jobs:
       - name: Configure and build rbGBA
         run: |
           set -euo pipefail
+          MULTIARCH=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
           EPOXY_LIBDIR="$PWD/deps/epoxy/lib"
-          if [ -d "$PWD/deps/epoxy/lib/x86_64-linux-gnu" ]; then
-            EPOXY_LIBDIR="$PWD/deps/epoxy/lib/x86_64-linux-gnu"
+          if [ -d "$PWD/deps/epoxy/lib/${MULTIARCH}" ]; then
+            EPOXY_LIBDIR="$PWD/deps/epoxy/lib/${MULTIARCH}"
           fi
 
           cmake -B build -G Ninja \
@@ -655,8 +686,11 @@ jobs:
       - name: Assemble AppDir and package AppImage
         env:
           VERSION: ${{ needs.prepare-version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          APPIMAGE_ARCH: ${{ matrix.appimage_arch }}
         run: |
           set -euo pipefail
+          MULTIARCH=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
           rm -rf AppDir dist
           mkdir -p AppDir/usr/bin AppDir/usr/lib \
             AppDir/usr/share/applications AppDir/usr/share/metainfo \
@@ -669,8 +703,8 @@ jobs:
 
           cp -L deps/sdl2/lib/libSDL2-2.0.so.0 AppDir/usr/lib/libSDL2-2.0.so.0
           strip --strip-unneeded AppDir/usr/lib/libSDL2-2.0.so.0
-          if [ -f deps/epoxy/lib/x86_64-linux-gnu/libepoxy.so.0 ]; then
-            cp -L deps/epoxy/lib/x86_64-linux-gnu/libepoxy.so.0 AppDir/usr/lib/libepoxy.so.0
+          if [ -f "deps/epoxy/lib/${MULTIARCH}/libepoxy.so.0" ]; then
+            cp -L "deps/epoxy/lib/${MULTIARCH}/libepoxy.so.0" AppDir/usr/lib/libepoxy.so.0
           else
             cp -L deps/epoxy/lib/libepoxy.so.0 AppDir/usr/lib/libepoxy.so.0
           fi
@@ -698,7 +732,7 @@ jobs:
           EOF
           chmod +x AppDir/AppRun
 
-          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libxcb\.so\.1|libXau\.so\.6|libXdmcp\.so\.6|libbsd\.so\.0|libmd\.so\.0|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
+          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|ld-linux-aarch64\.so\.1|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libxcb\.so\.1|libXau\.so\.6|libXdmcp\.so\.6|libbsd\.so\.0|libmd\.so\.0|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
           for bin in AppDir/usr/bin/rbGBA AppDir/usr/lib/libSDL2-2.0.so.0 AppDir/usr/lib/libepoxy.so.0; do
             while read -r line; do
               lib=$(echo "$line" | awk '{print $1}' | xargs basename)
@@ -714,11 +748,12 @@ jobs:
             done < <(ldd "$bin")
           done
 
-          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool-x86_64.AppImage
-          chmod +x appimagetool-x86_64.AppImage
+          TOOL="appimagetool-${APPIMAGE_ARCH}.AppImage"
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/${TOOL}" -o "$TOOL"
+          chmod +x "$TOOL"
 
-          APPIMAGE_NAME="rbGBA-${VERSION}-linux-x64.AppImage"
-          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir "dist/${APPIMAGE_NAME}"
+          APPIMAGE_NAME="rbGBA-${VERSION}-linux-${ARCH}.AppImage"
+          ARCH="${APPIMAGE_ARCH}" "./${TOOL}" --appimage-extract-and-run AppDir "dist/${APPIMAGE_NAME}"
           chmod +x "dist/${APPIMAGE_NAME}"
           "./dist/${APPIMAGE_NAME}" --appimage-extract-and-run --version
 
@@ -728,7 +763,7 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rbGBA-${{ needs.prepare-version.outputs.version }}-linux-appimage
+          name: rbGBA-${{ needs.prepare-version.outputs.version }}-linux-${{ matrix.arch }}-appimage
           path: ${{ env.APPIMAGE_PATH }}
           retention-days: 14
 
@@ -911,9 +946,9 @@ jobs:
 
           #### Downloads
           - **Windows (x64):** \`rbGBA-${VERSION}-windows-x64.zip\` — Extract and run \`rbGBA.exe\`.
-          - **Linux (x64 — Recommended):** \`rbGBA-${VERSION}-linux-x64.flatpak\` — Install with \`flatpak install --user rbGBA-${VERSION}-linux-x64.flatpak\` and run \`flatpak run io.github.marulian.rbGBA\`.
-          - **Linux (x64 — Portable Tarball):** \`rbGBA-${VERSION}-linux-x64.tar.gz\` — Extract and run \`./rbGBA\`.
-          - **Linux (x64 — AppImage):** \`rbGBA-${VERSION}-linux-x64.AppImage\` — \`chmod +x\` and run directly.
+          - **Linux (x64 / arm64 — Recommended):** \`rbGBA-${VERSION}-linux-<x64|arm64>.flatpak\` — Install with \`flatpak install --user <file>.flatpak\` and run \`flatpak run io.github.marulian.rbGBA\`.
+          - **Linux (x64 / arm64 — Portable Tarball):** \`rbGBA-${VERSION}-linux-<x64|arm64>.tar.gz\` — Extract and run \`./rbGBA\`.
+          - **Linux (x64 / arm64 — AppImage):** \`rbGBA-${VERSION}-linux-<x64|arm64>.AppImage\` — \`chmod +x\` and run directly.
           - **Android (Universal APK):** \`rbGBA-${VERSION}-android.apk\` — Sideload on \`arm64-v8a\`, \`armeabi-v7a\`, or \`x86_64\` (Android 8.0+).
 
           #### SHA-256 Checksums
