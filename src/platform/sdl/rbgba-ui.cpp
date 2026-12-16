@@ -112,6 +112,10 @@ struct UiSettings {
 	std::string netplayRemoteRom;
 	std::string netplaySlotRoms[mCORE_NETPLAY_MAX_PLAYERS];
 	int netplayRequestedSlot = 0; // 0 = Auto, 1..3
+	bool netplayUseRoomCode = false; // true: connect through the rendezvous server using a room code
+	std::string netplayRendezvousHost;
+	int netplayRendezvousPort = RBGBA_RV_DEFAULT_PORT;
+	std::string netplayRoomCode;
 
 	// Input
 	rbgba::InputConfig input;
@@ -231,6 +235,10 @@ static void loadUiSettings(UiSettings& cfg) {
 		else if (k == "netplayMixedRoms") cfg.netplayMixedRoms = (atoi(v.c_str()) != 0);
 		else if (k == "netplayRemoteRom") cfg.netplayRemoteRom = v;
 		else if (k == "netplayRequestedSlot") cfg.netplayRequestedSlot = std::max(0, std::min(3, atoi(v.c_str())));
+		else if (k == "netplayUseRoomCode") cfg.netplayUseRoomCode = (atoi(v.c_str()) != 0);
+		else if (k == "netplayRendezvousHost") cfg.netplayRendezvousHost = v;
+		else if (k == "netplayRendezvousPort") cfg.netplayRendezvousPort = std::max(1, std::min(65535, atoi(v.c_str())));
+		else if (k == "netplayRoomCode") cfg.netplayRoomCode = v;
 		else if (k == "inputLeftStickAsDpad") cfg.input.leftStickAsDpad = (atoi(v.c_str()) != 0);
 		else if (k == "inputDeadzone") cfg.input.deadzone = std::max(rbgba::kMinDeadzone, std::min(rbgba::kMaxDeadzone, atoi(v.c_str())));
 		else if (k == "inputDeviceGuid") cfg.input.selectedDeviceGuid = v;
@@ -303,6 +311,10 @@ static void saveUiSettings(const UiSettings& cfg) {
 	fprintf(f, "netplayMixedRoms=%d\n", cfg.netplayMixedRoms ? 1 : 0);
 	fprintf(f, "netplayRemoteRom=%s\n", cfg.netplayRemoteRom.c_str());
 	fprintf(f, "netplayRequestedSlot=%d\n", cfg.netplayRequestedSlot);
+	fprintf(f, "netplayUseRoomCode=%d\n", cfg.netplayUseRoomCode ? 1 : 0);
+	fprintf(f, "netplayRendezvousHost=%s\n", cfg.netplayRendezvousHost.c_str());
+	fprintf(f, "netplayRendezvousPort=%d\n", cfg.netplayRendezvousPort);
+	fprintf(f, "netplayRoomCode=%s\n", cfg.netplayRoomCode.c_str());
 	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
 		fprintf(f, "netplaySlotRom%d=%s\n", i, cfg.netplaySlotRoms[i].c_str());
 	}
@@ -564,6 +576,10 @@ struct NetplayLaunchParams {
 	int inputDelay = 1;
 	int maxRollback = 6;
 	int runAheadFrames = 0;
+	bool useRendezvous = false;
+	std::string rendezvousHost;
+	int rendezvousPort = RBGBA_RV_DEFAULT_PORT;
+	std::string roomCode;
 	std::string slotRoms[mCORE_NETPLAY_MAX_PLAYERS];
 	std::string remoteRom;
 	std::string biosPath;
@@ -601,7 +617,7 @@ struct AppRuntime {
 	unsigned gameH = 0;
 
 	bool isNetplay = false;
-	bool netplayCtxInit = false;
+	volatile bool netplayCtxInit = false;
 	struct mCoreNetplayContext netplayCtx = {};
 	NetplayLaunchParams npParams;
 	Thread handshakeThread = 0;
@@ -619,6 +635,8 @@ struct AppRuntime {
 	char bufBios[1024] = {};
 	char bufNetRom[1024] = {};
 	char bufJoinHost[256] = {};
+	char bufRendezvousHost[256] = {};
+	char bufRoomCode[16] = {};
 	char bufRemoteRom[1024] = {};
 	char bufSlotRoms[mCORE_NETPLAY_MAX_PLAYERS][1024] = {};
 
@@ -647,6 +665,8 @@ static void syncBuffersFromSettings(AppRuntime& app) {
 	snprintf(app.bufBios, sizeof(app.bufBios), "%s", app.settings.biosPath.c_str());
 	snprintf(app.bufNetRom, sizeof(app.bufNetRom), "%s", app.settings.netplayRom.c_str());
 	snprintf(app.bufJoinHost, sizeof(app.bufJoinHost), "%s", app.settings.netplayJoinHost.c_str());
+	snprintf(app.bufRendezvousHost, sizeof(app.bufRendezvousHost), "%s", app.settings.netplayRendezvousHost.c_str());
+	snprintf(app.bufRoomCode, sizeof(app.bufRoomCode), "%s", app.settings.netplayRoomCode.c_str());
 	snprintf(app.bufRemoteRom, sizeof(app.bufRemoteRom), "%s", app.settings.netplayRemoteRom.c_str());
 	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
 		snprintf(app.bufSlotRoms[i], sizeof(app.bufSlotRoms[i]), "%s", app.settings.netplaySlotRoms[i].c_str());
@@ -658,6 +678,8 @@ static void syncSettingsFromBuffers(AppRuntime& app) {
 	app.settings.biosPath = trimStr(app.bufBios);
 	app.settings.netplayRom = trimStr(app.bufNetRom);
 	app.settings.netplayJoinHost = trimStr(app.bufJoinHost);
+	app.settings.netplayRendezvousHost = trimStr(app.bufRendezvousHost);
+	app.settings.netplayRoomCode = trimStr(app.bufRoomCode);
 	app.settings.netplayRemoteRom = trimStr(app.bufRemoteRom);
 	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
 		app.settings.netplaySlotRoms[i] = trimStr(app.bufSlotRoms[i]);
@@ -1160,8 +1182,17 @@ static THREAD_ENTRY netplayHandshakeWorker(void* param) {
 		npCfg.hostPort = p.hostPort;
 		npCfg.numPlayers = p.numPlayers;
 		npCfg.timeoutMs = 120000;
+		if (p.useRendezvous) {
+			snprintf(npCfg.rendezvousHost, sizeof(npCfg.rendezvousHost), "%s", p.rendezvousHost.c_str());
+			npCfg.rendezvousPort = p.rendezvousPort;
+		}
 	} else {
 		npCfg.role = mNETPLAY_ROLE_CLIENT;
+		if (p.useRendezvous) {
+			snprintf(npCfg.rendezvousHost, sizeof(npCfg.rendezvousHost), "%s", p.rendezvousHost.c_str());
+			npCfg.rendezvousPort = p.rendezvousPort;
+			snprintf(npCfg.roomCode, sizeof(npCfg.roomCode), "%s", p.roomCode.c_str());
+		}
 		snprintf(npCfg.joinHost, sizeof(npCfg.joinHost), "%s", p.joinHost.c_str());
 		npCfg.joinPort = p.joinPort;
 		if (p.requestedSlot >= 1) {
@@ -1284,7 +1315,20 @@ static bool startNetplay(AppRuntime& app, const NetplayLaunchParams& params) {
 		setErrorBanner(app, "Host UDP port must be between 1 and 65535.");
 		return false;
 	}
-	if (!params.isHost && (params.joinHost.empty() || params.joinPort < 1 || params.joinPort > 65535)) {
+	if (params.useRendezvous) {
+		if (params.rendezvousHost.empty() || params.rendezvousPort < 1 || params.rendezvousPort > 65535) {
+			setErrorBanner(app, "Enter the rendezvous server address in the Netplay tab to use room codes.");
+			return false;
+		}
+		if (!params.isHost) {
+			char normCode[RBGBA_RV_CODE_LEN + 2];
+			snprintf(normCode, sizeof(normCode), "%s", params.roomCode.c_str());
+			if (!mRendezvousNormalizeCode(normCode)) {
+				setErrorBanner(app, "Please enter the 6-character room code from the host.");
+				return false;
+			}
+		}
+	} else if (!params.isHost && (params.joinHost.empty() || params.joinPort < 1 || params.joinPort > 65535)) {
 		setErrorBanner(app, "Please enter a valid host IP/address and UDP port.");
 		return false;
 	}
@@ -1623,6 +1667,108 @@ static void renderSinglePlayerTab(AppRuntime& app) {
 	}
 }
 
+enum OskMode {
+	OSK_TEXT,   // host names, IP addresses
+	OSK_NUMBER, // ports
+	OSK_CODE,   // room codes (restricted alphabet)
+};
+
+// "Keys" button that opens an on-screen keyboard so every netplay field can be edited
+// with a D-pad / gamepad (handhelds have no physical keyboard). Returns true on the
+// frame the user confirmed a new value, which is then written into `buf`.
+static bool oskButton(const char* id, char* buf, size_t cap, OskMode mode, size_t maxLen) {
+	static std::string work;
+	bool committed = false;
+	ImGui::PushID(id);
+	if (ImGui::Button("Keys", ImVec2(ImGui::GetFontSize() * 4.0f, 0))) {
+		work = buf;
+		ImGui::OpenPopup("On-Screen Keyboard");
+	}
+	const ImGuiViewport* vp = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	if (ImGui::BeginPopupModal("On-Screen Keyboard", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+		static const char* const textRows[] = {"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._:"};
+		static const char* const numberRows[] = {"123", "456", "789", "0"};
+		static const char* const codeRows[] = {"ABCDEFGH", "JKLMNPQR", "STUVWXYZ", "23456789"};
+		const char* const* rows = textRows;
+		if (mode == OSK_NUMBER) {
+			rows = numberRows;
+		} else if (mode == OSK_CODE) {
+			rows = codeRows;
+		}
+
+		ImGui::Text("%s_", work.c_str());
+		ImGui::Separator();
+		int maxCols = (mode == OSK_NUMBER) ? 3 : ((mode == OSK_CODE) ? 8 : 10);
+		float spacingX = ImGui::GetStyle().ItemSpacing.x;
+		float maxRowW = std::max(200.0f, vp->WorkSize.x - 48.0f);
+		float maxKey = (maxRowW - spacingX * (float) (maxCols - 1)) / (float) maxCols;
+		const float key = std::max(24.0f, std::min(ImGui::GetFontSize() * 2.4f, maxKey));
+		bool first = true;
+		for (int r = 0; r < 4; ++r) {
+			for (const char* c = rows[r]; *c; ++c) {
+				if (c != rows[r]) {
+					ImGui::SameLine();
+				}
+				char label[2] = {*c, 0};
+				ImGui::PushID(r * 64 + (int) (c - rows[r]));
+				if (ImGui::Button(label, ImVec2(key, key)) && work.size() < maxLen) {
+					work.push_back(*c);
+				}
+				if (first) {
+					ImGui::SetItemDefaultFocus();
+					first = false;
+				}
+				ImGui::PopID();
+			}
+		}
+		ImGui::Spacing();
+		float actionUnit = std::min(key, (maxRowW - spacingX * 3.0f) / 6.8f);
+		if (ImGui::Button("Backspace", ImVec2(actionUnit * 2.2f, 0)) && !work.empty()) {
+			work.pop_back();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Clear", ImVec2(actionUnit * 1.4f, 0))) {
+			work.clear();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("OK", ImVec2(actionUnit * 1.4f, 0))) {
+			snprintf(buf, cap, "%s", work.c_str());
+			committed = true;
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Cancel", ImVec2(actionUnit * 1.8f, 0))) {
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
+	ImGui::PopID();
+	return committed;
+}
+
+static void textFieldWithKeys(const char* label, const char* id, char* buf, size_t cap, OskMode mode, size_t maxLen,
+                              ImGuiInputTextFlags flags = 0) {
+	ImGui::TextUnformatted(label);
+	ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 4.5f);
+	ImGui::InputText(id, buf, cap, flags);
+	ImGui::SameLine();
+	oskButton(id, buf, cap, mode, maxLen);
+}
+
+static void intFieldWithKeys(const char* label, const char* id, int* value, int lo, int hi) {
+	ImGui::TextUnformatted(label);
+	ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 4.5f);
+	ImGui::InputInt(id, value, 0, 0);
+	*value = std::max(lo, std::min(hi, *value));
+	ImGui::SameLine();
+	char tmp[12];
+	snprintf(tmp, sizeof(tmp), "%d", *value);
+	if (oskButton(id, tmp, sizeof(tmp), OSK_NUMBER, 5)) {
+		*value = std::max(lo, std::min(hi, atoi(tmp)));
+	}
+}
+
 static void renderNetplayTab(AppRuntime& app) {
 	ImGui::TextUnformatted("Role");
 	ImGui::RadioButton("Host Game", &app.settings.netplayMode, 0);
@@ -1639,14 +1785,24 @@ static void renderNetplayTab(AppRuntime& app) {
 	}
 
 	ImGui::Spacing();
-	if (app.settings.netplayMode == 0) {
-		ImGui::InputInt("UDP Port##hostPort", &app.settings.netplayHostPort);
-		app.settings.netplayHostPort = std::max(1, std::min(65535, app.settings.netplayHostPort));
+	ImGui::Checkbox("Online (room code, works behind NAT / routers)", &app.settings.netplayUseRoomCode);
+	if (app.settings.netplayUseRoomCode) {
+		ImGui::TextDisabled("A rendezvous server only introduces the players; game traffic then flows peer-to-peer.");
+		textFieldWithKeys("Rendezvous server", "##rvHost", app.bufRendezvousHost, sizeof(app.bufRendezvousHost), OSK_TEXT, 200);
+		intFieldWithKeys("Server port", "##rvPort", &app.settings.netplayRendezvousPort, 1, 65535);
+		if (app.settings.netplayMode == 0) {
+			ImGui::SliderInt("Players", &app.settings.netplayPlayers, 2, mCORE_NETPLAY_MAX_PLAYERS, "%d players");
+			ImGui::TextDisabled("Your room code is shown once the session is created.");
+		} else {
+			textFieldWithKeys("Room code", "##roomCode", app.bufRoomCode, sizeof(app.bufRoomCode), OSK_CODE, RBGBA_RV_CODE_LEN,
+			                  ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank);
+		}
+	} else if (app.settings.netplayMode == 0) {
+		intFieldWithKeys("UDP Port", "##hostPort", &app.settings.netplayHostPort, 1, 65535);
 		ImGui::SliderInt("Players", &app.settings.netplayPlayers, 2, mCORE_NETPLAY_MAX_PLAYERS, "%d players");
 	} else {
-		ImGui::InputText("Host IP / Address", app.bufJoinHost, sizeof(app.bufJoinHost));
-		ImGui::InputInt("UDP Port##joinPort", &app.settings.netplayJoinPort);
-		app.settings.netplayJoinPort = std::max(1, std::min(65535, app.settings.netplayJoinPort));
+		textFieldWithKeys("Host IP / Address", "##joinHost", app.bufJoinHost, sizeof(app.bufJoinHost), OSK_TEXT, 200);
+		intFieldWithKeys("UDP Port", "##joinPort", &app.settings.netplayJoinPort, 1, 65535);
 	}
 
 	ImGui::Spacing();
@@ -1698,6 +1854,10 @@ static void renderNetplayTab(AppRuntime& app) {
 		p.hostPort = app.settings.netplayHostPort;
 		p.joinHost = app.settings.netplayJoinHost;
 		p.joinPort = app.settings.netplayJoinPort;
+		p.useRendezvous = app.settings.netplayUseRoomCode;
+		p.rendezvousHost = app.settings.netplayRendezvousHost;
+		p.rendezvousPort = app.settings.netplayRendezvousPort;
+		p.roomCode = app.settings.netplayRoomCode;
 		p.numPlayers = app.settings.netplayPlayers;
 		p.requestedSlot = app.settings.netplayRequestedSlot;
 		p.inputDelay = app.settings.netplayDelay;
@@ -2276,18 +2436,36 @@ static void renderLauncher(AppRuntime& app) {
 static void renderLobbyModal(AppRuntime& app) {
 	const ImGuiViewport* vp = ImGui::GetMainViewport();
 	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSize(ImVec2(460, 0));
+	ImGui::SetNextWindowSize(ImVec2(std::min(460.0f, vp->WorkSize.x - 24.0f), 0));
 	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
 
 	ImGui::Begin("Netplay Lobby", nullptr, flags);
 
 	if (app.npParams.isHost) {
-		ImGui::Text("Hosting %dP GBA Netplay on UDP port %d", app.npParams.numPlayers, app.npParams.hostPort);
+		if (app.npParams.useRendezvous) {
+			ImGui::Text("Hosting %dP GBA Netplay online", app.npParams.numPlayers);
+		} else {
+			ImGui::Text("Hosting %dP GBA Netplay on UDP port %d", app.npParams.numPlayers, app.npParams.hostPort);
+		}
+	} else if (app.npParams.useRendezvous) {
+		ImGui::Text("Joining room %s...", app.npParams.roomCode.c_str());
 	} else {
 		ImGui::Text("Connecting to %s:%d...", app.npParams.joinHost.c_str(), app.npParams.joinPort);
 	}
 	ImGui::Separator();
 	ImGui::Spacing();
+	if (app.npParams.isHost && app.npParams.useRendezvous) {
+		char roomCodeBuf[RBGBA_RV_CODE_LEN + 2] = {};
+		if (app.netplayCtxInit && mCoreNetplayGetRoomCode(&app.netplayCtx, roomCodeBuf, sizeof(roomCodeBuf))) {
+			ImGui::TextUnformatted("Room code (share it with your friends):");
+			ImGui::SetWindowFontScale(2.2f);
+			ImGui::TextColored(ImVec4(0.35f, 0.90f, 0.45f, 1.0f), "%s", roomCodeBuf);
+			ImGui::SetWindowFontScale(1.0f);
+		} else {
+			ImGui::TextUnformatted("Registering room with the rendezvous server...");
+		}
+		ImGui::Spacing();
+	}
 
 	int stage = app.netplayCtx.lobbyStage;
 	int count = app.netplayCtx.lobbyConnectedCount;
@@ -2791,10 +2969,29 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 #endif
 
 		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.wasUiPopupOpen;
+		bool allowUiGamepadNav = allowUiKeyboardNav && !app.inputCapture.active;
 		if (allowUiKeyboardNav) {
 			io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 		} else {
 			io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+		}
+		if (allowUiGamepadNav) {
+			io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+			std::vector<SDL_GameController*> navPads;
+			size_t joyCount = SDL_JoystickListSize(&app.events.joysticks);
+			navPads.reserve(joyCount);
+			for (size_t i = 0; i < joyCount; ++i) {
+				const struct SDL_JoystickCombo* combo = SDL_JoystickListGetConstPointer(&app.events.joysticks, i);
+				if (combo && combo->controller) {
+					navPads.push_back(combo->controller);
+				}
+			}
+			ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual,
+			                              navPads.empty() ? nullptr : navPads.data(),
+			                              (int) navPads.size());
+		} else {
+			io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+			ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
 		}
 
 #ifdef RBGBA_UI_USE_GLES
