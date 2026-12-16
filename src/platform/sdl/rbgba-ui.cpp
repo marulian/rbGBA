@@ -124,6 +124,7 @@ struct UiSettings {
 #else
 	bool showTouchControls = false;
 #endif
+	bool autoHideTouchWithGamepad = true;
 
 	UiSettings() {
 		rbgba::initDefaultInputConfig(input);
@@ -221,6 +222,7 @@ static void loadUiSettings(UiSettings& cfg) {
 		else if (k == "linearFilter") cfg.linearFilter = (atoi(v.c_str()) != 0);
 		else if (k == "showHud") cfg.showHud = (atoi(v.c_str()) != 0);
 		else if (k == "showTouchControls") cfg.showTouchControls = (atoi(v.c_str()) != 0);
+		else if (k == "autoHideTouchWithGamepad") cfg.autoHideTouchWithGamepad = (atoi(v.c_str()) != 0);
 		else if (k == "volume") cfg.volume = std::max(0, std::min(100, atoi(v.c_str())));
 		else if (k == "muted") cfg.muted = (atoi(v.c_str()) != 0);
 		else if (k == "netplayMode") cfg.netplayMode = (atoi(v.c_str()) != 0) ? 1 : 0;
@@ -296,6 +298,7 @@ static void saveUiSettings(const UiSettings& cfg) {
 	fprintf(f, "linearFilter=%d\n", cfg.linearFilter ? 1 : 0);
 	fprintf(f, "showHud=%d\n", cfg.showHud ? 1 : 0);
 	fprintf(f, "showTouchControls=%d\n", cfg.showTouchControls ? 1 : 0);
+	fprintf(f, "autoHideTouchWithGamepad=%d\n", cfg.autoHideTouchWithGamepad ? 1 : 0);
 	fprintf(f, "volume=%d\n", cfg.volume);
 	fprintf(f, "muted=%d\n", cfg.muted ? 1 : 0);
 
@@ -1928,6 +1931,10 @@ static void renderSettingsTab(AppRuntime& app) {
 	ImGui::Checkbox("Integer Scaling", &app.settings.integerScaling);
 	ImGui::Checkbox("Bilinear Filtering (Linear vs Nearest)", &app.settings.linearFilter);
 	ImGui::Checkbox("Show In-Game HUD Overlay (F3)", &app.settings.showHud);
+	ImGui::Checkbox("On-Screen Touch Controls", &app.settings.showTouchControls);
+	if (app.settings.showTouchControls) {
+		ImGui::Checkbox("Auto-Hide Touch Overlay When Gamepad Connected", &app.settings.autoHideTouchWithGamepad);
+	}
 
 	ImGui::Spacing();
 	ImGui::Separator();
@@ -2031,6 +2038,10 @@ static void renderMainMenuBar(AppRuntime& app) {
 			saveUiSettings(app.settings);
 		}
 		if (ImGui::MenuItem("On-Screen Touch Controls", nullptr, &app.settings.showTouchControls)) {
+			saveUiSettings(app.settings);
+		}
+		if (app.settings.showTouchControls &&
+		    ImGui::MenuItem("Auto-Hide Touch on Gamepad", nullptr, &app.settings.autoHideTouchWithGamepad)) {
 			saveUiSettings(app.settings);
 		}
 		ImGui::EndMenu();
@@ -2405,7 +2416,11 @@ static void renderLauncher(AppRuntime& app) {
 
 	ImGui::TextColored(ImVec4(0.45f, 0.72f, 1.0f, 1.0f), "rbGBA");
 	ImGui::SameLine();
-	ImGui::TextDisabled("GBA / GB / GBC Emulator with Rollback Netplay & Run-Ahead (based on mGBA %s)", projectVersion);
+	if (vp->WorkSize.x < 780.0f) {
+		ImGui::TextDisabled("GBA/GB/GBC | Netplay & Run-Ahead (mGBA %s)", projectVersion);
+	} else {
+		ImGui::TextDisabled("GBA / GB / GBC Emulator with Rollback Netplay & Run-Ahead (based on mGBA %s)", projectVersion);
+	}
 	ImGui::Separator();
 	ImGui::Spacing();
 
@@ -2505,8 +2520,11 @@ static void renderTouchControlsOverlay(AppRuntime& app) {
 		return;
 	}
 	const ImGuiViewport* vp = ImGui::GetMainViewport();
-	float pad = 16.0f;
-	float btnSize = std::max(46.0f, std::min(72.0f, vp->WorkSize.y * 0.11f));
+	float minDim = std::min(vp->WorkSize.x, vp->WorkSize.y);
+	float pad = std::max(10.0f, minDim * 0.02f);
+	float btnSize = std::max(40.0f, std::min(72.0f, minDim * 0.105f));
+	bool hasGamepad = SDL_JoystickListSize(&app.events.joysticks) > 0;
+	bool showPadButtons = !(app.settings.autoHideTouchWithGamepad && hasGamepad);
 	ImGuiWindowFlags ovFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
 	                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
 	                           ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
@@ -2525,6 +2543,11 @@ static void renderTouchControlsOverlay(AppRuntime& app) {
 			}
 		}
 		ImGui::End();
+	}
+
+	if (!showPadButtons) {
+		ImGui::PopStyleColor(4);
+		return;
 	}
 
 	// Left side: L shoulder + D-Pad
@@ -2812,13 +2835,17 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	applyImGuiTheme();
 #ifdef __ANDROID__
 	{
+		int initW = 0, initH = 0;
+		SDL_GetWindowSize(app.window, &initW, &initH);
+		float minDim = (float) std::min(initW, initH);
+		float maxScaleForScreen = (minDim > 0.0f) ? std::max(1.1f, minDim / 520.0f) : 2.5f;
 		float ddpi = 160.0f;
 		if (SDL_GetDisplayDPI(0, &ddpi, nullptr, nullptr) == 0 && ddpi > 160.0f) {
-			float scale = std::max(1.5f, std::min(2.5f, ddpi / 160.0f));
+			float scale = std::max(1.2f, std::min(std::min(2.5f, maxScaleForScreen), ddpi / 160.0f));
 			ImGui::GetStyle().ScaleAllSizes(scale * 0.7f);
 			io.FontGlobalScale = scale;
 		} else {
-			io.FontGlobalScale = 1.6f;
+			io.FontGlobalScale = std::min(1.6f, maxScaleForScreen);
 		}
 	}
 #endif
@@ -2881,6 +2908,13 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				}
 				SDL_free(ev.drop.file);
 				continue;
+			}
+
+			if (ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE) {
+				if (app.fullscreen) {
+					app.showMenuInFullscreen = !app.showMenuInFullscreen;
+					continue;
+				}
 			}
 
 			if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
