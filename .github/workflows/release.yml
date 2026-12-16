@@ -831,16 +831,20 @@ jobs:
           set -euo pipefail
           CORE=$(find build-libretro -maxdepth 2 -name 'mgba_libretro.so' | head -n1)
           test -n "$CORE"
-          mkdir -p dist
-          cp "$CORE" "dist/rbGBA-${VERSION}-libretro-linux-${{ matrix.arch }}.so"
-          strip --strip-unneeded "dist/rbGBA-${VERSION}-libretro-linux-${{ matrix.arch }}.so"
-          ldd "dist/rbGBA-${VERSION}-libretro-linux-${{ matrix.arch }}.so"
-
+          STAGE="rbGBA-${VERSION}-libretro-linux-${{ matrix.arch }}"
+          mkdir -p "dist/$STAGE"
+          cp "$CORE" "dist/$STAGE/rbgba_libretro.so"
+          strip --strip-unneeded "dist/$STAGE/rbgba_libretro.so"
+          ldd "dist/$STAGE/rbgba_libretro.so"
+          sed "s/VERSION_PLACEHOLDER/${VERSION}/" packaging/libretro/rbgba_libretro.info > "dist/$STAGE/rbgba_libretro.info"
+          cp LICENSE "dist/$STAGE/LICENSE" 2>/dev/null || true
+          (cd dist && python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1],'zip',root_dir='.',base_dir=sys.argv[1])" "$STAGE")
+          rm -rf "dist/$STAGE"
       - name: Upload libretro core
         uses: actions/upload-artifact@v4
         with:
           name: rbGBA-${{ env.VERSION }}-libretro-linux-${{ matrix.arch }}
-          path: dist/*.so
+          path: dist/*.zip
           if-no-files-found: error
           retention-days: 14
 
