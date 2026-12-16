@@ -1,4 +1,4 @@
-display_name = "Game Boy Advance (rbGBA)"
+display_name = "Nintendo - Game Boy Advance (rbGBA)"
 authors = "Jeffrey Pfau, rbGBA contributors"
 supported_extensions = "gba|gb|gbc|sgb"
 corename = "rbGBA"

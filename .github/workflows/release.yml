@@ -1031,7 +1031,7 @@ jobs:
           - **Linux (x64 / arm64 — Recommended):** \`rbGBA-${VERSION}-linux-<x64|arm64>.flatpak\` — Install with \`flatpak install --user <file>.flatpak\` and run \`flatpak run io.github.marulian.rbGBA\`.
           - **Linux (x64 / arm64 — Portable Tarball):** \`rbGBA-${VERSION}-linux-<x64|arm64>.tar.gz\` — Extract and run \`./rbGBA\`.
           - **Linux (x64 / arm64 — AppImage):** \`rbGBA-${VERSION}-linux-<x64|arm64>.AppImage\` — \`chmod +x\` and run directly.
-          - **Libretro core (Linux x64 / arm64):** \`rbGBA-${VERSION}-libretro-linux-<x64|arm64>.zip\` - Contains \`rbgba_libretro.so\` and \`.info\` (shown as "Game Boy Advance (rbGBA)") for RetroArch and handheld CFWs (muOS, Knulli, ArkOS).
+          - **Libretro core (Linux x64 / arm64):** \`rbGBA-${VERSION}-libretro-linux-<x64|arm64>.zip\` - Contains \`rbgba_libretro.so\` and \`.info\` (shown as "Nintendo - Game Boy Advance (rbGBA)") for RetroArch and handheld CFWs (muOS, Knulli, ArkOS).
           - **Android (Universal APK):** \`rbGBA-${VERSION}-android.apk\` — Sideload on \`arm64-v8a\`, \`armeabi-v7a\`, or \`x86_64\` (Android 8.0+).
 
           #### SHA-256 Checksums
