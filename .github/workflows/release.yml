@@ -787,6 +787,67 @@ jobs:
           path: ${{ env.APPIMAGE_PATH }}
           retention-days: 14
 
+  build-libretro:
+    name: Libretro Core (${{ matrix.arch }})
+    needs: [prepare-version]
+    if: needs.prepare-version.outputs.should_build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.prepare-version.outputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config
+
+      - name: Build libretro core
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-libretro -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF \
+            -DBUILD_GL=OFF -DBUILD_GLES2=OFF -DBUILD_GLES3=OFF -DBUILD_SHARED=OFF \
+            -DBUILD_STATIC=OFF -DUSE_EPOXY=OFF -DUSE_FFMPEG=OFF -DUSE_LIBZIP=OFF \
+            -DUSE_SQLITE3=OFF -DUSE_DEBUGGERS=OFF -DUSE_EDITLINE=OFF -DUSE_LZMA=ON \
+            -DUSE_ZLIB=ON -DBUILD_TEST=OFF -DBUILD_EXAMPLE=OFF
+          cmake --build build-libretro --target mgba_libretro
+
+      - name: Package core
+        run: |
+          set -euo pipefail
+          CORE=$(find build-libretro -maxdepth 2 -name 'mgba_libretro.so' | head -n1)
+          test -n "$CORE"
+          STAGE="rbGBA-${VERSION}-libretro-linux-${{ matrix.arch }}"
+          mkdir -p "dist/$STAGE"
+          cp "$CORE" "dist/$STAGE/rbgba_libretro.so"
+          strip --strip-unneeded "dist/$STAGE/rbgba_libretro.so"
+          ldd "dist/$STAGE/rbgba_libretro.so"
+          sed "s/VERSION_PLACEHOLDER/${VERSION}/" packaging/libretro/rbgba_libretro.info > "dist/$STAGE/rbgba_libretro.info"
+          cp LICENSE "dist/$STAGE/LICENSE" 2>/dev/null || true
+          (cd dist && python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1],'zip',root_dir='.',base_dir=sys.argv[1])" "$STAGE")
+          rm -rf "dist/$STAGE"
+      - name: Upload libretro core
+        uses: actions/upload-artifact@v4
+        with:
+          name: rbGBA-${{ env.VERSION }}-libretro-linux-${{ matrix.arch }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
   build-android:
     name: Android APK
     needs: [prepare-version]
@@ -923,6 +984,7 @@ jobs:
       - build-linux-flatpak
       - build-linux-tarball
       - build-linux-appimage
+      - build-libretro
       - build-android
     if: >-
       needs.prepare-version.outputs.should_build == 'true' &&
@@ -969,6 +1031,7 @@ jobs:
           - **Linux (x64 / arm64 — Recommended):** \`rbGBA-${VERSION}-linux-<x64|arm64>.flatpak\` — Install with \`flatpak install --user <file>.flatpak\` and run \`flatpak run io.github.marulian.rbGBA\`.
           - **Linux (x64 / arm64 — Portable Tarball):** \`rbGBA-${VERSION}-linux-<x64|arm64>.tar.gz\` — Extract and run \`./rbGBA\`.
           - **Linux (x64 / arm64 — AppImage):** \`rbGBA-${VERSION}-linux-<x64|arm64>.AppImage\` — \`chmod +x\` and run directly.
+          - **Libretro core (Linux x64 / arm64):** \`rbGBA-${VERSION}-libretro-linux-<x64|arm64>.zip\` - Contains \`rbgba_libretro.so\` and \`.info\` (shown as "Nintendo - Game Boy Advance (rbGBA)") for RetroArch and handheld CFWs (muOS, Knulli, ArkOS).
           - **Android (Universal APK):** \`rbGBA-${VERSION}-android.apk\` — Sideload on \`arm64-v8a\`, \`armeabi-v7a\`, or \`x86_64\` (Android 8.0+).
 
           #### SHA-256 Checksums
