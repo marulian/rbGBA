@@ -161,7 +161,12 @@ static std::string dirnameOf(const std::string& path) {
 
 static std::string getUiIniPath() {
 	char dir[PATH_MAX] = {0};
-	mCoreConfigDirectory(dir, sizeof(dir));
+	const char* dataDir = getenv("RBGBA_DATA_DIR");
+	if (dataDir && dataDir[0]) {
+		snprintf(dir, sizeof(dir), "%s", dataDir);
+	} else {
+		mCoreConfigDirectory(dir, sizeof(dir));
+	}
 #ifdef _WIN32
 	_mkdir(dir);
 #else
@@ -1534,6 +1539,19 @@ static void renderFileBrowserModal(AppRuntime& app) {
 			fb.selectedPath.clear();
 			refreshFileBrowserEntries(fb);
 		}
+		static const char* const kHandheldRomDirs[] = {"/mnt/sdcard/ROMS", "/mnt/mmc/ROMS", "/userdata/roms", "/roms"};
+		for (const char* romDir : kHandheldRomDirs) {
+			struct stat st;
+			if (stat(romDir, &st) == 0 && S_ISDIR(st.st_mode)) {
+				ImGui::SameLine();
+				if (ImGui::Button("ROMs")) {
+					fb.currentDir = romDir;
+					fb.selectedPath.clear();
+					refreshFileBrowserEntries(fb);
+				}
+				break;
+			}
+		}
 		ImGui::SameLine();
 		if (ImGui::Checkbox("Show All Files", &fb.showAllFiles)) {
 			refreshFileBrowserEntries(fb);
@@ -1548,15 +1566,14 @@ static void renderFileBrowserModal(AppRuntime& app) {
 			bool selected = (fb.selectedPath == e.fullPath);
 			if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick)) {
 				if (e.isDir) {
-					if (ImGui::IsMouseDoubleClicked(0)) {
-						fb.currentDir = e.fullPath;
-						fb.selectedPath.clear();
-						refreshFileBrowserEntries(fb);
-						break;
-					}
+					fb.currentDir = e.fullPath;
+					fb.selectedPath.clear();
+					refreshFileBrowserEntries(fb);
+					break;
 				} else {
 					fb.selectedPath = e.fullPath;
-					if (ImGui::IsMouseDoubleClicked(0)) {
+					bool navActivate = !ImGui::IsMouseClicked(0);
+					if (ImGui::IsMouseDoubleClicked(0) || navActivate) {
 						std::string chosen = fb.selectedPath;
 						FileTargetKind tgt = fb.target;
 						int slot = fb.slotIndex;
@@ -2781,11 +2798,16 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	int initW = 960;
 	int initH = 640;
 	Uint32 winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+	const char* videoDriver = SDL_GetCurrentVideoDriver();
+	bool isKmsOrHandheld = (videoDriver &&
+	                        (strcmp(videoDriver, "KMSDRM") == 0 || strcmp(videoDriver, "mali") == 0 ||
+	                         strcmp(videoDriver, "fbdev") == 0)) ||
+	                       (getenv("RBGBA_HANDHELD") && atoi(getenv("RBGBA_HANDHELD")) != 0);
 #ifdef __ANDROID__
 	winFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
 	app.fullscreen = true;
 #endif
-	if (initialGraphicsOpts && initialGraphicsOpts->fullscreen) {
+	if (isKmsOrHandheld || app.settings.fullscreen || (initialGraphicsOpts && initialGraphicsOpts->fullscreen)) {
 		winFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 		app.fullscreen = true;
 	}
@@ -2797,7 +2819,9 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		return 1;
 	}
 #ifndef __ANDROID__
-	SDL_SetWindowMinimumSize(app.window, 640, 440);
+	if (!isKmsOrHandheld) {
+		SDL_SetWindowMinimumSize(app.window, 640, 440);
+	}
 #endif
 
 	app.glCtx = SDL_GL_CreateContext(app.window);
@@ -2910,8 +2934,18 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				continue;
 			}
 
-			if (ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE) {
-				if (app.fullscreen) {
+			if (ev.type == SDL_CONTROLLERBUTTONDOWN && app.fullscreen && app.state == SESSION_RUNNING) {
+				bool toggleMenu = (ev.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE);
+				if (!toggleMenu &&
+				    (ev.cbutton.button == SDL_CONTROLLER_BUTTON_START || ev.cbutton.button == SDL_CONTROLLER_BUTTON_BACK)) {
+					SDL_GameController* ctrl = SDL_GameControllerFromInstanceID(ev.cbutton.which);
+					if (ctrl &&
+					    SDL_GameControllerGetButton(ctrl, SDL_CONTROLLER_BUTTON_START) &&
+					    SDL_GameControllerGetButton(ctrl, SDL_CONTROLLER_BUTTON_BACK)) {
+						toggleMenu = true;
+					}
+				}
+				if (toggleMenu) {
 					app.showMenuInFullscreen = !app.showMenuInFullscreen;
 					continue;
 				}
@@ -3002,7 +3036,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		}
 #endif
 
-		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.wasUiPopupOpen;
+		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.wasUiPopupOpen || app.showMenuInFullscreen;
 		bool allowUiGamepadNav = allowUiKeyboardNav && !app.inputCapture.active;
 		if (allowUiKeyboardNav) {
 			io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -3037,7 +3071,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		ImGui::NewFrame();
 
 		if (app.state == SESSION_RUNNING) {
-			bool uiBlockingGame = app.showControlsWindow || app.inputCapture.active ||
+			bool uiBlockingGame = app.showControlsWindow || app.inputCapture.active || app.showMenuInFullscreen ||
 			                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 			bool hasKeyboardFocus = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
 			uint16_t keys = uiBlockingGame ? 0 : (rbgba::pollLiveGbaKeyMask(app.settings.input, &app.events, hasKeyboardFocus) | app.touchKeys);

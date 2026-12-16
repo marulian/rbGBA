@@ -35,6 +35,9 @@
 
 #include <errno.h>
 #include <signal.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #define PORT "sdl"
 
@@ -51,6 +54,29 @@ static void _loadState(struct mCoreThread* thread) {
 }
 
 int main(int argc, char** argv) {
+	// Support --data-dir <path> (or RBGBA_DATA_DIR) so handhelds/portable installs
+	// keep config and saves in a chosen directory instead of $HOME.
+	const char* dataDir = getenv("RBGBA_DATA_DIR");
+	int filteredArgc = 0;
+	for (int i = 0; i < argc; ++i) {
+		if (strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc) {
+			dataDir = argv[++i];
+		} else if (strncmp(argv[i], "--data-dir=", 11) == 0) {
+			dataDir = argv[i] + 11;
+		} else {
+			argv[filteredArgc++] = argv[i];
+		}
+	}
+	argc = filteredArgc;
+	if (dataDir && dataDir[0]) {
+#ifdef _WIN32
+		_putenv_s("RBGBA_DATA_DIR", dataDir);
+#else
+		mkdir(dataDir, 0755);
+		setenv("RBGBA_DATA_DIR", dataDir, 1);
+		setenv("XDG_CONFIG_HOME", dataDir, 1);
+#endif
+	}
 #ifdef __ANDROID__
 	const char* internalPath = SDL_AndroidGetInternalStoragePath();
 	if (internalPath && internalPath[0]) {

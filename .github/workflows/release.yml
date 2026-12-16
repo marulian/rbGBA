@@ -787,6 +787,133 @@ jobs:
           path: ${{ env.APPIMAGE_PATH }}
           retention-days: 14
 
+  build-linux-handheld:
+    name: Linux Handheld (arm64 / GLES2)
+    needs: [prepare-version]
+    if: needs.prepare-version.outputs.should_build == 'true'
+    runs-on: ubuntu-22.04-arm
+    env:
+      VERSION: ${{ needs.prepare-version.outputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config patchelf curl ca-certificates \
+            libgles2-mesa-dev libegl1-mesa-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libudev-dev
+
+      - name: Cache handheld SDL2 (KMSDRM + GLES2)
+        id: cache-handheld-sdl2
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: linux-handheld-arm64-u22-sdl2-2.30.11
+
+      - name: Build KMSDRM/GLES2 SDL2
+        if: steps.cache-handheld-sdl2.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p deps
+          SDL_TAR="deps/SDL2-2.30.11.tar.gz"
+          curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz" -o "$SDL_TAR"
+          echo "8b8d4aef2038533da814965220f88f77d60dfa0f32685f80ead65e501337da7f  $SDL_TAR" | sha256sum -c -
+          tar -xzf "$SDL_TAR" -C deps
+          rm -f "$SDL_TAR"
+          cmake -S deps/SDL2-2.30.11 -B deps/sdl2-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/deps/sdl2" \
+            -DCMAKE_C_FLAGS="-O2 -march=armv8-a -mtune=cortex-a53" \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF \
+            -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_VULKAN=OFF -DSDL_OPENGL=OFF \
+            -DSDL_OPENGLES=ON -DSDL_KMSDRM=ON -DSDL_KMSDRM_SHARED=ON \
+            -DSDL_SNDIO=OFF -DSDL_JACK=OFF -DSDL_LIBDECOR=OFF \
+            -DSDL_ALSA_SHARED=ON -DSDL_PULSEAUDIO_SHARED=ON
+          cmake --build deps/sdl2-build
+          cmake --install deps/sdl2-build
+          cp deps/SDL2-2.30.11/LICENSE.txt deps/sdl2/LICENSE.txt
+          rm -rf deps/sdl2-build deps/SDL2-2.30.11
+
+      - name: Configure and build rbGBA (GLES2)
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG_PATH="$PWD/deps/sdl2/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-O2 -march=armv8-a -mtune=cortex-a53" \
+            -DCMAKE_CXX_FLAGS="-O2 -march=armv8-a -mtune=cortex-a53" \
+            -DBUILD_QT=OFF -DBUILD_SDL=ON -DSDL_VERSION=2 \
+            -DBUILD_STATIC=ON -DBUILD_SHARED=OFF \
+            -DBUILD_GL=OFF -DBUILD_GLES2=ON -DBUILD_GLES3=ON -DUSE_EPOXY=OFF \
+            -DUSE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DZLIB_BUILD_TESTING=OFF \
+            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=OFF -DUSE_LZMA=ON \
+            -DUSE_FFMPEG=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LUA=OFF \
+            -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DUSE_DISCORD_RPC=OFF \
+            -DENABLE_SCRIPTING=OFF -DENABLE_GDB_STUB=OFF \
+            -DSDL2_INCLUDE_DIRS="$PWD/deps/sdl2/include/SDL2" \
+            -DSDL2_LIBRARIES="$PWD/deps/sdl2/lib/libSDL2-2.0.so"
+          cmake --build build --target mgba-sdl
+          test -x build/sdl/rbGBA
+
+      - name: Stage handheld tarball and audit shared libraries
+        run: |
+          set -euo pipefail
+          STAGE="dist/rbGBA"
+          rm -rf dist
+          mkdir -p "${STAGE}/lib" "${STAGE}/licenses" "${STAGE}/data"
+          cp build/sdl/rbGBA "${STAGE}/rbGBA"
+          strip --strip-unneeded "${STAGE}/rbGBA"
+          patchelf --set-rpath '$ORIGIN/lib' "${STAGE}/rbGBA"
+          cp -L deps/sdl2/lib/libSDL2-2.0.so.0 "${STAGE}/lib/libSDL2-2.0.so.0"
+          strip --strip-unneeded "${STAGE}/lib/libSDL2-2.0.so.0"
+
+          cp packaging/handheld/launch.sh "${STAGE}/launch.sh"
+          cp packaging/handheld/mux_launch.sh "${STAGE}/mux_launch.sh"
+          chmod +x "${STAGE}/launch.sh" "${STAGE}/mux_launch.sh"
+          cp packaging/handheld/README.md "${STAGE}/README.md"
+          cp LICENSE "${STAGE}/LICENSE"
+          cp deps/sdl2/LICENSE.txt "${STAGE}/licenses/SDL2-LICENSE.txt"
+          cp src/third-party/imgui/LICENSE.txt "${STAGE}/licenses/imgui-LICENSE.txt"
+          cp res/licenses/inih.txt "${STAGE}/licenses/inih.txt"
+          cp src/third-party/zlib/LICENSE "${STAGE}/licenses/zlib-LICENSE.txt"
+
+          ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-aarch64\.so\.1|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGLESv2\.so\.2|libGLdispatch\.so\.0|libEGL\.so\.1|libSDL2-2\.0\.so\.0)$'
+          for bin in "${STAGE}/rbGBA" "${STAGE}/lib/libSDL2-2.0.so.0"; do
+            echo "=== ldd $bin ==="
+            LD_LIBRARY_PATH="${STAGE}/lib" ldd "$bin"
+            while IFS= read -r lib; do
+              [ -z "$lib" ] && continue
+              if ! echo "$lib" | grep -Eq "$ALLOWED_RE"; then
+                echo "Unexpected shared library dependency in $bin: $lib" >&2
+                exit 1
+              fi
+            done < <(LD_LIBRARY_PATH="${STAGE}/lib" ldd "$bin" | awk '{if ($2 == "=>") print $1; else if ($1 ~ /\.so/) { n=split($1,a,"/"); print a[n]; }}')
+          done
+
+          LD_LIBRARY_PATH="${STAGE}/lib" "${STAGE}/rbGBA" --version
+
+          TAR_NAME="rbGBA-${VERSION}-handheld-linux-arm64.tar.gz"
+          tar -C dist -czf "dist/${TAR_NAME}" rbGBA
+          rm -rf "${STAGE}"
+          echo "TAR_PATH=dist/${TAR_NAME}" >> "$GITHUB_ENV"
+          ls -lh "dist/${TAR_NAME}"
+
+      - name: Upload handheld tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: rbGBA-${{ env.VERSION }}-handheld-linux-arm64
+          path: ${{ env.TAR_PATH }}
+          if-no-files-found: error
+          retention-days: 14
+
   build-libretro:
     name: Libretro Core (${{ matrix.arch }})
     needs: [prepare-version]
@@ -1034,6 +1161,7 @@ jobs:
       - build-linux-flatpak
       - build-linux-tarball
       - build-linux-appimage
+      - build-linux-handheld
       - build-libretro
       - build-rendezvous
       - build-android
@@ -1082,6 +1210,7 @@ jobs:
           - **Linux (x64 / arm64 — Recommended):** \`rbGBA-${VERSION}-linux-<x64|arm64>.flatpak\` — Install with \`flatpak install --user <file>.flatpak\` and run \`flatpak run io.github.marulian.rbGBA\`.
           - **Linux (x64 / arm64 — Portable Tarball):** \`rbGBA-${VERSION}-linux-<x64|arm64>.tar.gz\` — Extract and run \`./rbGBA\`.
           - **Linux (x64 / arm64 — AppImage):** \`rbGBA-${VERSION}-linux-<x64|arm64>.AppImage\` — \`chmod +x\` and run directly.
+          - **Linux Handhelds (arm64 — RG35XX SP / H, muOS / Knulli / ArkOS):** \`rbGBA-${VERSION}-handheld-linux-arm64.tar.gz\` — GLES2 + KMSDRM build (glibc 2.35) with \`mux_launch.sh\` and \`launch.sh\`.
           - **Rendezvous server (Linux x64 / arm64):** \`rbGBA-${VERSION}-rendezvous-linux-<x64|arm64>.tar.gz\` - Optional self-hosted helper that lets players behind NAT connect with a room code (see README inside).
           - **Libretro core (Linux x64 / arm64):** \`rbGBA-${VERSION}-libretro-linux-<x64|arm64>.zip\` - Contains \`rbgba_libretro.so\` and \`.info\` (shown as "Nintendo - Game Boy Advance (rbGBA)") for RetroArch and handheld CFWs (muOS, Knulli, ArkOS).
           - **Android (Universal APK):** \`rbGBA-${VERSION}-android.apk\` — Sideload on \`arm64-v8a\`, \`armeabi-v7a\`, or \`x86_64\` (Android 8.0+).
