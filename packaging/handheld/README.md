@@ -2,7 +2,7 @@
 
 Built for 64-bit ARM Linux handhelds (Anbernic **RG35XX SP**, **RG35XX H**, RG35XX Plus, RG40XX,
 Powkiddy, TrimUI, etc.) using **OpenGL ES 2.0**, **KMSDRM** (no X11/Wayland required), and
-**Debian 11 (glibc 2.31)** for broad custom-firmware compatibility.
+**Ubuntu 22.04 (glibc 2.35)** for broad custom-firmware compatibility (muOS, Knulli, ArkOS, ROCKNIX).
 
 ## Controls & Hotkeys
 - **Navigate menus:** D-Pad or Left Analog Stick, **A** to confirm, **B** to cancel.
