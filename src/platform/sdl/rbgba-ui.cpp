@@ -235,6 +235,10 @@ static void loadUiSettings(UiSettings& cfg) {
 		else if (k == "inputDeadzone") cfg.input.deadzone = std::max(rbgba::kMinDeadzone, std::min(rbgba::kMaxDeadzone, atoi(v.c_str())));
 		else if (k == "inputDeviceGuid") cfg.input.selectedDeviceGuid = v;
 		else if (k == "inputDeviceOrdinal") cfg.input.selectedDeviceOrdinal = std::max(0, atoi(v.c_str()));
+		else if (k == "inputSourceMode") {
+			int m = std::max(0, std::min(2, atoi(v.c_str())));
+			cfg.input.sourceMode = (rbgba::InputSourceMode) m;
+		}
 		else if (k.rfind("inputBind.", 0) == 0) {
 			std::string rest = k.substr(10);
 			size_t dot = rest.rfind('.');
@@ -309,6 +313,7 @@ static void saveUiSettings(const UiSettings& cfg) {
 	fprintf(f, "inputDeadzone=%d\n", cfg.input.deadzone);
 	fprintf(f, "inputDeviceGuid=%s\n", cfg.input.selectedDeviceGuid.c_str());
 	fprintf(f, "inputDeviceOrdinal=%d\n", cfg.input.selectedDeviceOrdinal);
+	fprintf(f, "inputSourceMode=%d\n", (int) cfg.input.sourceMode);
 	for (int k = 0; k < GBA_KEY_MAX; ++k) {
 		for (int s = 0; s < rbgba::kInputSlotCount; ++s) {
 			fprintf(f, "inputBind.%s.%d=%s\n",
@@ -623,6 +628,7 @@ struct AppRuntime {
 
 	// Controls UI & live input tracking
 	bool showControlsWindow = false;
+	bool wasUiPopupOpen = false;
 	rbgba::InputCaptureState inputCapture;
 	uint16_t lastAppliedKeys = 0;
 	bool hasAppliedKeys = false;
@@ -1893,6 +1899,21 @@ static void renderMainMenuBar(AppRuntime& app) {
 			}
 		}
 		ImGui::Separator();
+		if (ImGui::BeginMenu("Input Source")) {
+			if (ImGui::MenuItem("Keyboard + Controller", nullptr, app.settings.input.sourceMode == rbgba::INPUT_SOURCE_BOTH)) {
+				app.settings.input.sourceMode = rbgba::INPUT_SOURCE_BOTH;
+				saveUiSettings(app.settings);
+			}
+			if (ImGui::MenuItem("Controller Only", nullptr, app.settings.input.sourceMode == rbgba::INPUT_SOURCE_CONTROLLER_ONLY)) {
+				app.settings.input.sourceMode = rbgba::INPUT_SOURCE_CONTROLLER_ONLY;
+				saveUiSettings(app.settings);
+			}
+			if (ImGui::MenuItem("Keyboard Only", nullptr, app.settings.input.sourceMode == rbgba::INPUT_SOURCE_KEYBOARD_ONLY)) {
+				app.settings.input.sourceMode = rbgba::INPUT_SOURCE_KEYBOARD_ONLY;
+				saveUiSettings(app.settings);
+			}
+			ImGui::EndMenu();
+		}
 		if (ImGui::MenuItem("Left Analog Stick -> D-Pad", nullptr, &app.settings.input.leftStickAsDpad)) {
 			saveUiSettings(app.settings);
 		}
@@ -1936,6 +1957,27 @@ static void renderControlsWindow(AppRuntime& app) {
 
 	std::vector<rbgba::ConnectedDeviceInfo> devices = rbgba::listConnectedDevices(&app.events);
 	SDL_GameController* activeCtrl = rbgba::findSelectedController(app.settings.input, &app.events);
+
+	// Input source selector
+	const char* sourceLabels[] = {
+		"Keyboard + Controller (Both)",
+		"Controller Only (Ignores Keyboard)",
+		"Keyboard Only (Ignores Controllers)"
+	};
+	int srcIdx = (int) app.settings.input.sourceMode;
+	if (srcIdx < 0 || srcIdx > 2) {
+		srcIdx = 0;
+	}
+	ImGui::TextUnformatted("Input Source:");
+	ImGui::SetNextItemWidth(-1);
+	if (ImGui::Combo("##inputSource", &srcIdx, sourceLabels, 3)) {
+		app.settings.input.sourceMode = (rbgba::InputSourceMode) srcIdx;
+		saveUiSettings(app.settings);
+	}
+	if (app.settings.input.sourceMode == rbgba::INPUT_SOURCE_CONTROLLER_ONLY) {
+		ImGui::TextDisabled("Keyboard input ignored in-game and while binding (Esc still cancels).");
+	}
+	ImGui::Spacing();
 
 	// Connected device selector
 	int selectedIdx = -1;
@@ -2072,29 +2114,38 @@ static void renderControlsWindow(AppRuntime& app) {
 	}
 
 	ImGui::Spacing();
-	uint16_t liveMask = 0;
+	bool focused = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	rbgba::LiveInputEvaluation liveEval;
+	std::string rawInputsSummary;
 	if (!app.inputCapture.active) {
-		bool focused = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
-		liveMask = rbgba::pollLiveGbaKeyMask(app.settings.input, &app.events, focused);
+		liveEval = rbgba::pollLiveGbaInputs(app.settings.input, &app.events, focused);
+		rawInputsSummary = rbgba::pollActiveRawInputsSummary(app.settings.input, &app.events, focused);
 	}
 
-	float tableHeight = std::max(180.0f, ImGui::GetContentRegionAvail().y - 54.0f);
+	float monitorHeight = (app.settings.input.sourceMode == rbgba::INPUT_SOURCE_BOTH && liveEval.anyKeyboardActive && liveEval.anyControllerActive) ? 98.0f : 78.0f;
+	float tableHeight = std::max(160.0f, ImGui::GetContentRegionAvail().y - monitorHeight);
 	ImGuiTableFlags tableFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp;
 	if (ImGui::BeginTable("ControlsTable", 3, tableFlags, ImVec2(-1, tableHeight))) {
-		ImGui::TableSetupColumn("GBA Button", ImGuiTableColumnFlags_WidthFixed, 130.0f);
+		ImGui::TableSetupColumn("GBA Button", ImGuiTableColumnFlags_WidthFixed, 145.0f);
 		ImGui::TableSetupColumn("Input 1 (Keyboard)", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableSetupColumn("Input 2 (Controller)", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableHeadersRow();
 
 		for (int i = 0; i < GBA_KEY_MAX; ++i) {
 			GBAKey gbaKey = rbgba::kDisplayKeyOrder[i];
-			bool isPressed = (liveMask & (1u << gbaKey)) != 0;
+			bool isPressed = (liveEval.keyMask & (1u << gbaKey)) != 0;
+			bool fromStick = (gbaKey == GBA_KEY_UP && liveEval.leftStickActive[0]) ||
+			                 (gbaKey == GBA_KEY_DOWN && liveEval.leftStickActive[1]) ||
+			                 (gbaKey == GBA_KEY_LEFT && liveEval.leftStickActive[2]) ||
+			                 (gbaKey == GBA_KEY_RIGHT && liveEval.leftStickActive[3]);
 			ImGui::TableNextRow();
 
 			ImGui::TableSetColumnIndex(0);
 			ImGui::AlignTextToFramePadding();
 			if (isPressed) {
-				ImGui::TextColored(ImVec4(0.35f, 0.92f, 0.45f, 1.0f), "%s [ON]", rbgba::gbaKeyDisplayName(gbaKey));
+				ImGui::TextColored(ImVec4(0.35f, 0.92f, 0.45f, 1.0f), "%s [ON]%s",
+				                   rbgba::gbaKeyDisplayName(gbaKey),
+				                   fromStick ? " (Stick)" : "");
 			} else {
 				ImGui::TextUnformatted(rbgba::gbaKeyDisplayName(gbaKey));
 			}
@@ -2106,15 +2157,23 @@ static void renderControlsWindow(AppRuntime& app) {
 				bool isListeningThis = app.inputCapture.active &&
 				                       app.inputCapture.targetKey == gbaKey &&
 				                       app.inputCapture.targetSlot == slot;
+				bool isSlotActive = !isListeningThis && liveEval.slotActive[gbaKey][slot];
 				const rbgba::InputBinding& b = app.settings.input.bindings[gbaKey][slot];
 				std::string btnLabel = isListeningThis ? "Listening..." : rbgba::formatBindingLabel(b, activeCtrl);
 
+				bool pushedColors = false;
 				if (isListeningThis) {
 					ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.80f, 0.50f, 0.16f, 1.0f));
 					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.58f, 0.22f, 1.0f));
+					pushedColors = true;
+				} else if (isSlotActive) {
+					ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.56f, 0.28f, 1.0f));
+					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.66f, 0.36f, 1.0f));
+					pushedColors = true;
 				} else if (!b.isBound()) {
 					ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.20f, 0.26f, 1.0f));
 					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.27f, 0.34f, 1.0f));
+					pushedColors = true;
 				}
 
 				float availW = ImGui::GetContentRegionAvail().x;
@@ -2132,7 +2191,7 @@ static void renderControlsWindow(AppRuntime& app) {
 					saveUiSettings(app.settings);
 				}
 
-				if (isListeningThis || !b.isBound()) {
+				if (pushedColors) {
 					ImGui::PopStyleColor(2);
 				}
 
@@ -2154,6 +2213,18 @@ static void renderControlsWindow(AppRuntime& app) {
 	}
 
 	ImGui::Spacing();
+	if (!app.inputCapture.active) {
+		if (rawInputsSummary.empty()) {
+			ImGui::TextDisabled("Live Inputs: (none)");
+		} else {
+			ImGui::TextWrapped("Live Inputs: %s", rawInputsSummary.c_str());
+		}
+		if (app.settings.input.sourceMode == rbgba::INPUT_SOURCE_BOTH && liveEval.anyKeyboardActive && liveEval.anyControllerActive) {
+			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.28f, 1.0f),
+			                   "Warning: Keyboard and Controller are both firing! If Steam/DS4Windows is mapping buttons to keys, switch Input Source to 'Controller Only'.");
+		}
+	}
+
 	ImGui::TextDisabled("Hotkeys: Alt+Enter Fullscreen | F3 HUD | F1 Fullscreen Menu | Tab Fast-Forward | ` Rewind");
 	ImGui::SameLine(ImGui::GetContentRegionAvail().x - 86);
 	if (ImGui::Button("Close", ImVec2(90, 0))) {
@@ -2575,6 +2646,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 #endif
 
 	ImGui_ImplSDL2_InitForOpenGL(app.window, app.glCtx);
+	ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
 #ifdef RBGBA_UI_USE_GLES
 	ImGui_ImplOpenGL3_Init("#version 100");
 #else
@@ -2656,7 +2728,9 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				bool uiBlockingGame = app.showControlsWindow || app.inputCapture.active ||
 				                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 				if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
-					if (!uiBlockingGame && !rbgba::isKeyBoundToGba(app.settings.input, ev.key.keysym.sym)) {
+					if (!uiBlockingGame &&
+					    app.settings.input.sourceMode != rbgba::INPUT_SOURCE_CONTROLLER_ONLY &&
+					    !rbgba::isKeyBoundToGba(app.settings.input, ev.key.keysym.sym)) {
 						mSDLHandleEvent(&app.thread, &app.player, &ev);
 					}
 				} else if (ev.type == SDL_WINDOWEVENT) {
@@ -2716,6 +2790,13 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		}
 #endif
 
+		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.wasUiPopupOpen;
+		if (allowUiKeyboardNav) {
+			io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+		} else {
+			io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+		}
+
 #ifdef RBGBA_UI_USE_GLES
 		ImGui_ImplOpenGL3_NewFrame();
 #else
@@ -2752,6 +2833,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		renderFileBrowserModal(app);
 #endif
 
+		app.wasUiPopupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 		ImGui::Render();
 		int winW = 0, winH = 0;
 		SDL_GL_GetDrawableSize(app.window, &winW, &winH);
