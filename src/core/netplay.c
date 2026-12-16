@@ -919,6 +919,7 @@ void mCoreNetplayConfigInit(struct mCoreNetplayConfig* config) {
 	config->maxRollback = 6;
 	config->runAheadFrames = 0;
 	config->timeoutMs = 15000;
+	config->rendezvousPort = RBGBA_RV_DEFAULT_PORT;
 }
 
 bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplayConfig* config) {
@@ -954,11 +955,14 @@ bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplay
 		ctx->config.timeoutMs = 15000;
 	}
 
+	bool wantRendezvous = (ctx->config.role == mNETPLAY_ROLE_HOST) ? (ctx->config.rendezvousHost[0] != '\0')
+	                                                                : (ctx->config.roomCode[0] != '\0');
 	SocketSubsystemInit();
-	int bindPort = (ctx->config.role == mNETPLAY_ROLE_HOST) ? ctx->config.hostPort : 0;
+	int bindPort = (ctx->config.role == mNETPLAY_ROLE_HOST && !wantRendezvous) ? ctx->config.hostPort : 0;
 	ctx->sock = SocketOpenUDP(bindPort, NULL);
 	if (SOCKET_FAILED(ctx->sock)) {
 		snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Failed to open UDP socket on port %d", bindPort);
+		SocketSubsystemDeinit();
 		return false;
 	}
 	SocketSetBlocking(ctx->sock, false);
@@ -978,16 +982,44 @@ bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplay
 	ctx->paceFrames = 0;
 	ctx->paceInitialized = false;
 
-	if (ctx->config.role == mNETPLAY_ROLE_CLIENT) {
-		int err = SocketResolveHost(ctx->config.joinHost, &ctx->peers[0].addr);
-		if (err != 0) {
-			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Failed to resolve host '%s' (%d)", ctx->config.joinHost, err);
+	if (wantRendezvous) {
+		int rvErr = -1;
+		if (!ctx->config.rendezvousHost[0]) {
+			snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "No rendezvous server configured for room codes");
+		} else {
+			rvErr = mRendezvousResolve(ctx->config.rendezvousHost, &ctx->rvServerAddr);
+			if (rvErr != 0) {
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Failed to resolve rendezvous server '%s' (%d)", ctx->config.rendezvousHost, rvErr);
+			}
+		}
+		if (rvErr != 0) {
 			SocketClose(ctx->sock);
 			ctx->sock = INVALID_SOCKET;
 			ctx->socketOwned = false;
+			SocketSubsystemDeinit();
+			MutexDeinit(&ctx->inputMutex);
+			ctx->inputMutexInit = false;
 			return false;
 		}
-		ctx->peers[0].port = ctx->config.joinPort;
+		ctx->rvServerPort = ctx->config.rendezvousPort > 0 ? ctx->config.rendezvousPort : RBGBA_RV_DEFAULT_PORT;
+		ctx->rvActive = true;
+	}
+
+	if (ctx->config.role == mNETPLAY_ROLE_CLIENT) {
+		if (!ctx->rvActive) {
+			int err = SocketResolveHost(ctx->config.joinHost, &ctx->peers[0].addr);
+			if (err != 0) {
+				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Failed to resolve host '%s' (%d)", ctx->config.joinHost, err);
+				SocketClose(ctx->sock);
+				ctx->sock = INVALID_SOCKET;
+				ctx->socketOwned = false;
+				SocketSubsystemDeinit();
+				MutexDeinit(&ctx->inputMutex);
+				ctx->inputMutexInit = false;
+				return false;
+			}
+			ctx->peers[0].port = ctx->config.joinPort;
+		}
 		ctx->clientNonce = (uint32_t) (_nowMs() ^ ((uintptr_t) ctx >> 4) ^ 0x5A3C9617u);
 		if (ctx->clientNonce == 0) {
 			ctx->clientNonce = 1;
@@ -1548,6 +1580,50 @@ static void _drainPackets(struct mCoreNetplayContext* ctx) {
 	}
 }
 
+static void _rvAddPunch(struct mCoreNetplayContext* ctx, const struct Address* addr, int port) {
+	uint64_t now = _nowMs();
+	int freeSlot = -1;
+	for (size_t i = 0; i < sizeof(ctx->rvPunch) / sizeof(ctx->rvPunch[0]); ++i) {
+		if (ctx->rvPunch[i].active) {
+			if (_addressEqual(&ctx->rvPunch[i].addr, addr) && ctx->rvPunch[i].port == port) {
+				ctx->rvPunch[i].untilMs = now + 10000;
+				return;
+			}
+		} else if (freeSlot < 0) {
+			freeSlot = (int) i;
+		}
+	}
+	if (freeSlot < 0) {
+		return;
+	}
+	ctx->rvPunch[freeSlot].active = true;
+	ctx->rvPunch[freeSlot].addr = *addr;
+	ctx->rvPunch[freeSlot].port = port;
+	ctx->rvPunch[freeSlot].untilMs = now + 10000;
+	ctx->rvPunch[freeSlot].lastSendMs = 0;
+}
+
+// Keeps the room alive and opens NAT pinholes toward clients the server introduced.
+static void _rvHostTick(struct mCoreNetplayContext* ctx, int numPlayers, uint64_t now) {
+	if (now - ctx->rvLastKeepaliveMs >= 2000) {
+		ctx->rvLastKeepaliveMs = now;
+		mRendezvousHostKeepalive(ctx->sock, &ctx->rvServerAddr, ctx->rvServerPort, numPlayers, ctx->roomCode);
+	}
+	for (size_t i = 0; i < sizeof(ctx->rvPunch) / sizeof(ctx->rvPunch[0]); ++i) {
+		if (!ctx->rvPunch[i].active) {
+			continue;
+		}
+		if (now >= ctx->rvPunch[i].untilMs) {
+			ctx->rvPunch[i].active = false;
+			continue;
+		}
+		if (now - ctx->rvPunch[i].lastSendMs >= 100) {
+			ctx->rvPunch[i].lastSendMs = now;
+			mRendezvousSendPunch(ctx->sock, &ctx->rvPunch[i].addr, ctx->rvPunch[i].port);
+		}
+	}
+}
+
 bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* localCore, struct mCore* const* hostCores, const uint32_t* optionalSlotCrcs, const volatile bool* abortFlag) {
 	if (!ctx || !localCore) {
 		return false;
@@ -1588,6 +1664,26 @@ bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* l
 		ctx->lobbyConnectedCount = 1;
 		ctx->lobbyConnectedMask = 0x01;
 
+		if (ctx->rvActive) {
+			char regCode[RBGBA_RV_CODE_LEN + 1] = {0};
+			if (!mRendezvousHostRegister(ctx->sock, &ctx->rvServerAddr, ctx->rvServerPort, n, regCode, 8000,
+			                             abortFlag, ctx->errorMessage, sizeof(ctx->errorMessage))) {
+				if (!ctx->errorMessage[0]) {
+					snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Could not register room with rendezvous server");
+				}
+				return false;
+			}
+			ctx->rvLastKeepaliveMs = _nowMs();
+			if (ctx->inputMutexInit) {
+				MutexLock(&ctx->inputMutex);
+			}
+			memcpy(ctx->roomCode, regCode, sizeof(regCode));
+			ctx->roomCodeReady = true;
+			if (ctx->inputMutexInit) {
+				MutexUnlock(&ctx->inputMutex);
+			}
+		}
+
 		while (joinedCount < n - 1) {
 			if (abortFlag && *abortFlag) {
 				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Host wait aborted");
@@ -1597,6 +1693,10 @@ bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* l
 			if (now >= deadlineMs) {
 				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out waiting for %d player(s) on UDP port %d", (n - 1) - joinedCount, ctx->config.hostPort);
 				return false;
+			}
+
+			if (ctx->rvActive) {
+				_rvHostTick(ctx, n, now);
 			}
 
 			if (joinedCount > 0 && now - lastWaitBroadcastMs >= 250) {
@@ -1624,6 +1724,14 @@ bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* l
 			ssize_t rxLen;
 			while ((rxLen = SocketRecvFrom(ctx->sock, rx, sizeof(rx), &srcAddr, &srcPort)) > 0) {
 				++ctx->packetsRecv;
+				if (ctx->rvActive && srcPort == ctx->rvServerPort && _addressEqual(&srcAddr, &ctx->rvServerAddr)) {
+					struct Address punchAddr;
+					int punchPort = 0;
+					if (mRendezvousParsePunch(rx, (size_t) rxLen, &punchAddr, &punchPort)) {
+						_rvAddPunch(ctx, &punchAddr, punchPort);
+					}
+					continue;
+				}
 				uint8_t type = 0;
 				uint32_t sid = 0;
 				if (!_readHeader(rx, (size_t) rxLen, &type, NULL, NULL, &sid) || type != NP_PKT_HELLO || (size_t) rxLen < NP_HELLO_SIZE) {
@@ -1741,10 +1849,34 @@ bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* l
 				}
 			}
 		}
+		if (ctx->rvActive && ctx->roomCodeReady) {
+			mRendezvousHostClose(ctx->sock, &ctx->rvServerAddr, ctx->rvServerPort, ctx->roomCode);
+			if (ctx->inputMutexInit) {
+				MutexLock(&ctx->inputMutex);
+			}
+			ctx->roomCodeReady = false;
+			if (ctx->inputMutexInit) {
+				MutexUnlock(&ctx->inputMutex);
+			}
+		}
 		ctx->lobbyDone = true;
 		return true;
 	} else {
+		if (ctx->rvActive) {
+			uint64_t nowLookup = _nowMs();
+			uint64_t remaining = deadlineMs > nowLookup ? deadlineMs - nowLookup : 0;
+			uint32_t lookupTimeout = remaining > 10000 ? 10000 : (uint32_t) remaining;
+			if (lookupTimeout < 3000) {
+				lookupTimeout = 3000;
+			}
+			if (!mRendezvousClientLookup(ctx->sock, &ctx->rvServerAddr, ctx->rvServerPort, ctx->config.roomCode,
+			                             &ctx->peers[0].addr, &ctx->peers[0].port, lookupTimeout, abortFlag,
+			                             ctx->errorMessage, sizeof(ctx->errorMessage))) {
+				return false;
+			}
+		}
 		uint64_t lastHelloMs = 0;
+		uint64_t lastRepunchMs = _nowMs();
 		ctx->lobbyStage = 1;
 		ctx->lobbyConnectedCount = 1;
 		ctx->lobbyConnectedMask = 0x01;
@@ -1755,8 +1887,16 @@ bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* l
 			}
 			uint64_t now = _nowMs();
 			if (now >= deadlineMs) {
-				snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out connecting to %s:%d", ctx->config.joinHost, ctx->config.joinPort);
+				if (ctx->rvActive) {
+					snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out reaching the host for room %s (the host may have left, or a network is blocking direct peer-to-peer connections)", ctx->config.roomCode);
+				} else {
+					snprintf(ctx->errorMessage, sizeof(ctx->errorMessage), "Timed out connecting to %s:%d", ctx->config.joinHost, ctx->config.joinPort);
+				}
 				return false;
+			}
+			if (ctx->rvActive && now - lastRepunchMs >= 1500) {
+				lastRepunchMs = now;
+				mRendezvousClientRepunch(ctx->sock, &ctx->rvServerAddr, ctx->rvServerPort, ctx->config.roomCode);
 			}
 			if (now - lastHelloMs >= 50) {
 				lastHelloMs = now;
@@ -3012,6 +3152,24 @@ bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, c
 	return true;
 }
 
+bool mCoreNetplayGetRoomCode(struct mCoreNetplayContext* ctx, char* out, size_t outLen) {
+	if (!ctx || !out || outLen == 0) {
+		return false;
+	}
+	bool ready = false;
+	if (ctx->inputMutexInit) {
+		MutexLock(&ctx->inputMutex);
+	}
+	if (ctx->roomCodeReady) {
+		snprintf(out, outLen, "%s", ctx->roomCode);
+		ready = true;
+	}
+	if (ctx->inputMutexInit) {
+		MutexUnlock(&ctx->inputMutex);
+	}
+	return ready;
+}
+
 void mCoreNetplayDeinit(struct mCoreNetplayContext* ctx) {
 	if (!ctx) {
 		return;
@@ -3038,6 +3196,10 @@ void mCoreNetplayDeinit(struct mCoreNetplayContext* ctx) {
 	if (ctx->runAheadBaseSnap) {
 		mappedMemoryFree(ctx->runAheadBaseSnap, sizeof(struct mCoreMultiGBASnapshot));
 		ctx->runAheadBaseSnap = NULL;
+	}
+	if (ctx->rvActive && ctx->roomCodeReady && ctx->config.role == mNETPLAY_ROLE_HOST && !SOCKET_FAILED(ctx->sock)) {
+		mRendezvousHostClose(ctx->sock, &ctx->rvServerAddr, ctx->rvServerPort, ctx->roomCode);
+		ctx->roomCodeReady = false;
 	}
 	if (ctx->connected && !ctx->disconnected && !SOCKET_FAILED(ctx->sock)) {
 		if (ctx->config.role == mNETPLAY_ROLE_HOST) {

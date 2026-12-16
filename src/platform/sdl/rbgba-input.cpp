@@ -48,6 +48,38 @@ static int clampDeadzone(int dz) {
 	return std::max(kMinDeadzone, std::min(kMaxDeadzone, dz));
 }
 
+static std::string sanitizeKeyLabel(SDL_Keycode sym) {
+	const char* name = SDL_GetKeyName(sym);
+	if (name && name[0] != '\0') {
+		bool asciiOnly = true;
+		for (const char* p = name; *p; ++p) {
+			unsigned char ch = (unsigned char) *p;
+			if (ch < 0x20 || ch > 0x7E) {
+				asciiOnly = false;
+				break;
+			}
+		}
+		if (asciiOnly) {
+			return name;
+		}
+	}
+	char buf[32];
+	std::snprintf(buf, sizeof(buf), "Key #%d", (int) sym);
+	return buf;
+}
+
+static std::string sanitizeAsciiText(const std::string& raw, const char* fallback) {
+	std::string out;
+	out.reserve(raw.size());
+	for (size_t i = 0; i < raw.size(); ++i) {
+		unsigned char ch = (unsigned char) raw[i];
+		if (ch >= 0x20 && ch <= 0x7E) {
+			out.push_back((char) ch);
+		}
+	}
+	return out.empty() ? std::string(fallback) : out;
+}
+
 static bool parseIntStrict(const std::string& s, int& out) {
 	if (s.empty()) {
 		return false;
@@ -262,6 +294,7 @@ void initDefaultInputConfig(InputConfig& cfg) {
 	cfg.deadzone = kDefaultDeadzone;
 	cfg.selectedDeviceGuid.clear();
 	cfg.selectedDeviceOrdinal = 0;
+	cfg.sourceMode = INPUT_SOURCE_BOTH;
 }
 
 const char* gbaKeyDisplayName(GBAKey key) {
@@ -445,24 +478,8 @@ std::string formatBindingLabel(const InputBinding& b, SDL_GameController* active
 	switch (b.kind) {
 	case BIND_NONE:
 		return "Unbound";
-	case BIND_KEY: {
-		const char* name = SDL_GetKeyName((SDL_Keycode) b.code);
-		if (name && name[0] != '\0') {
-			bool asciiOnly = true;
-			for (const char* p = name; *p; ++p) {
-				unsigned char ch = (unsigned char) *p;
-				if (ch < 0x20 || ch > 0x7E) {
-					asciiOnly = false;
-					break;
-				}
-			}
-			if (asciiOnly) {
-				return name;
-			}
-		}
-		std::snprintf(buf, sizeof(buf), "Key #%d", b.code);
-		return buf;
-	}
+	case BIND_KEY:
+		return sanitizeKeyLabel((SDL_Keycode) b.code);
 	case BIND_CONTROLLER_BUTTON: {
 		const char* lbl = formatControllerButtonAscii(activeController, (SDL_GameControllerButton) b.code);
 		if (lbl) {
@@ -632,9 +649,55 @@ SDL_GameController* findSelectedController(const InputConfig& cfg, const struct 
 	return nullptr;
 }
 
-uint16_t evaluateGbaKeyMask(const InputConfig& cfg, const InputSnapshot& snap) {
+LiveInputEvaluation evaluateGbaInputs(const InputConfig& cfg, const InputSnapshot& snap) {
+	LiveInputEvaluation eval;
 	uint16_t mask = 0;
 	const int deadzone = clampDeadzone(cfg.deadzone);
+
+	if (snap.keyboardFocused && snap.keyState) {
+		for (int sc = 0; sc < snap.numKeys; ++sc) {
+			if (snap.keyState[sc] != 0) {
+				eval.anyKeyboardActive = true;
+				break;
+			}
+		}
+	}
+	for (size_t d = 0; d < snap.devices.size() && !eval.anyControllerActive; ++d) {
+		const ControllerSnapshot& dev = snap.devices[d];
+		if (dev.isGameController) {
+			for (size_t b = 0; b < dev.controllerButtons.size(); ++b) {
+				if (dev.controllerButtons[b]) {
+					eval.anyControllerActive = true;
+					break;
+				}
+			}
+			for (size_t a = 0; a < dev.controllerAxes.size() && !eval.anyControllerActive; ++a) {
+				if (std::abs((int) dev.controllerAxes[a]) > deadzone) {
+					eval.anyControllerActive = true;
+				}
+			}
+		} else {
+			for (size_t b = 0; b < dev.joyButtons.size(); ++b) {
+				if (dev.joyButtons[b]) {
+					eval.anyControllerActive = true;
+					break;
+				}
+			}
+			for (size_t a = 0; a < dev.joyAxes.size() && !eval.anyControllerActive; ++a) {
+				if (std::abs((int) dev.joyAxes[a]) > deadzone) {
+					eval.anyControllerActive = true;
+				}
+			}
+			for (size_t h = 0; h < dev.joyHats.size() && !eval.anyControllerActive; ++h) {
+				if (dev.joyHats[h] != SDL_HAT_CENTERED) {
+					eval.anyControllerActive = true;
+				}
+			}
+		}
+	}
+
+	const bool allowKeyboard = (cfg.sourceMode != INPUT_SOURCE_CONTROLLER_ONLY);
+	const bool allowController = (cfg.sourceMode != INPUT_SOURCE_KEYBOARD_ONLY);
 
 	const bool suppressForAlt = ((snap.modState & KMOD_ALT) != 0) && !isAnyKeyInListBound(cfg, SDLK_LALT, SDLK_RALT);
 	const bool suppressForCtrl = ((snap.modState & KMOD_CTRL) != 0) && !isAnyKeyInListBound(cfg, SDLK_LCTRL, SDLK_RCTRL);
@@ -649,15 +712,20 @@ uint16_t evaluateGbaKeyMask(const InputConfig& cfg, const InputSnapshot& snap) {
 			}
 
 			if (b.kind == BIND_KEY) {
-				if (snap.keyboardFocused && snap.keyState) {
+				if (allowKeyboard && snap.keyboardFocused && snap.keyState) {
 					if (suppressNonModifierKeys && !isModifierKeycode((SDL_Keycode) b.code)) {
 						continue;
 					}
 					SDL_Scancode sc = SDL_GetScancodeFromKey((SDL_Keycode) b.code);
 					if (sc > SDL_SCANCODE_UNKNOWN && (int) sc < snap.numKeys && snap.keyState[sc] != 0) {
 						mask |= (uint16_t) (1u << k);
+						eval.slotActive[k][s] = true;
 					}
 				}
+				continue;
+			}
+
+			if (!allowController) {
 				continue;
 			}
 
@@ -669,42 +737,48 @@ uint16_t evaluateGbaKeyMask(const InputConfig& cfg, const InputSnapshot& snap) {
 					}
 				}
 
+				bool triggered = false;
 				if (b.kind == BIND_CONTROLLER_BUTTON && dev.isGameController) {
 					if (b.code >= 0 && (size_t) b.code < dev.controllerButtons.size() && dev.controllerButtons[b.code]) {
-						mask |= (uint16_t) (1u << k);
+						triggered = true;
 					}
 				} else if (b.kind == BIND_CONTROLLER_AXIS && dev.isGameController) {
 					if (b.code >= 0 && (size_t) b.code < dev.controllerAxes.size()) {
 						int16_t val = dev.controllerAxes[b.code];
 						if ((b.sign > 0 && val > deadzone) || (b.sign < 0 && val < -deadzone)) {
-							mask |= (uint16_t) (1u << k);
+							triggered = true;
 						}
 					}
 				} else if (b.kind == BIND_JOY_BUTTON && !dev.isGameController) {
 					if ((b.deviceGuid.empty() || dev.guid == b.deviceGuid) &&
 					    b.code >= 0 && (size_t) b.code < dev.joyButtons.size() && dev.joyButtons[b.code]) {
-						mask |= (uint16_t) (1u << k);
+						triggered = true;
 					}
 				} else if (b.kind == BIND_JOY_AXIS && !dev.isGameController) {
 					if ((b.deviceGuid.empty() || dev.guid == b.deviceGuid) &&
 					    b.code >= 0 && (size_t) b.code < dev.joyAxes.size()) {
 						int16_t val = dev.joyAxes[b.code];
 						if ((b.sign > 0 && val > deadzone) || (b.sign < 0 && val < -deadzone)) {
-							mask |= (uint16_t) (1u << k);
+							triggered = true;
 						}
 					}
 				} else if (b.kind == BIND_JOY_HAT && !dev.isGameController) {
 					if ((b.deviceGuid.empty() || dev.guid == b.deviceGuid) &&
 					    b.code >= 0 && (size_t) b.code < dev.joyHats.size() &&
 					    (dev.joyHats[b.code] & b.hatDir) != 0) {
-						mask |= (uint16_t) (1u << k);
+						triggered = true;
 					}
+				}
+
+				if (triggered) {
+					mask |= (uint16_t) (1u << k);
+					eval.slotActive[k][s] = true;
 				}
 			}
 		}
 	}
 
-	if (cfg.leftStickAsDpad) {
+	if (allowController && cfg.leftStickAsDpad) {
 		for (size_t d = 0; d < snap.devices.size(); ++d) {
 			const ControllerSnapshot& dev = snap.devices[d];
 			if (!dev.isGameController) {
@@ -718,26 +792,36 @@ uint16_t evaluateGbaKeyMask(const InputConfig& cfg, const InputSnapshot& snap) {
 			if (dev.controllerAxes.size() > SDL_CONTROLLER_AXIS_LEFTY) {
 				int16_t lx = dev.controllerAxes[SDL_CONTROLLER_AXIS_LEFTX];
 				int16_t ly = dev.controllerAxes[SDL_CONTROLLER_AXIS_LEFTY];
-				if (lx < -deadzone) mask |= (uint16_t) (1u << GBA_KEY_LEFT);
-				if (lx > deadzone)  mask |= (uint16_t) (1u << GBA_KEY_RIGHT);
-				if (ly < -deadzone) mask |= (uint16_t) (1u << GBA_KEY_UP);
-				if (ly > deadzone)  mask |= (uint16_t) (1u << GBA_KEY_DOWN);
+				if (lx < -deadzone) { mask |= (uint16_t) (1u << GBA_KEY_LEFT); eval.leftStickActive[2] = true; }
+				if (lx > deadzone)  { mask |= (uint16_t) (1u << GBA_KEY_RIGHT); eval.leftStickActive[3] = true; }
+				if (ly < -deadzone) { mask |= (uint16_t) (1u << GBA_KEY_UP); eval.leftStickActive[0] = true; }
+				if (ly > deadzone)  { mask |= (uint16_t) (1u << GBA_KEY_DOWN); eval.leftStickActive[1] = true; }
 			}
 		}
 	}
 
-	return (uint16_t) (mask & 0x3FFu);
+	eval.keyMask = (uint16_t) (mask & 0x3FFu);
+	return eval;
 }
 
-uint16_t pollLiveGbaKeyMask(const InputConfig& cfg, const struct mSDLEvents* events, bool windowHasKeyboardFocus) {
-	InputSnapshot snap;
+uint16_t evaluateGbaKeyMask(const InputConfig& cfg, const InputSnapshot& snap) {
+	return evaluateGbaInputs(cfg, snap).keyMask;
+}
+
+static void captureLiveInputSnapshot(const struct mSDLEvents* events,
+                                     bool windowHasKeyboardFocus,
+                                     InputSnapshot& snap,
+                                     std::vector<ConnectedDeviceInfo>& outInfos) {
+	snap = InputSnapshot();
 	snap.keyboardFocused = windowHasKeyboardFocus;
 	snap.keyState = SDL_GetKeyboardState(&snap.numKeys);
 	snap.modState = (uint16_t) SDL_GetModState();
+	outInfos.clear();
 
 	if (events) {
 		std::vector<ConnectedDeviceInfo> infos = listConnectedDevices(events);
 		snap.devices.reserve(infos.size());
+		outInfos.reserve(infos.size());
 		for (size_t i = 0; i < infos.size(); ++i) {
 			const ConnectedDeviceInfo& info = infos[i];
 			const struct SDL_JoystickCombo* combo = SDL_JoystickListGetConstPointer(&events->joysticks, info.eventIndex);
@@ -772,10 +856,134 @@ uint16_t pollLiveGbaKeyMask(const InputConfig& cfg, const struct mSDLEvents* eve
 				}
 			}
 			snap.devices.push_back(ds);
+			outInfos.push_back(info);
+		}
+	}
+}
+
+LiveInputEvaluation pollLiveGbaInputs(const InputConfig& cfg, const struct mSDLEvents* events, bool windowHasKeyboardFocus) {
+	InputSnapshot snap;
+	std::vector<ConnectedDeviceInfo> infos;
+	captureLiveInputSnapshot(events, windowHasKeyboardFocus, snap, infos);
+	return evaluateGbaInputs(cfg, snap);
+}
+
+uint16_t pollLiveGbaKeyMask(const InputConfig& cfg, const struct mSDLEvents* events, bool windowHasKeyboardFocus) {
+	return pollLiveGbaInputs(cfg, events, windowHasKeyboardFocus).keyMask;
+}
+
+std::string describeActiveRawInputs(const InputConfig& cfg,
+                                    const InputSnapshot& snap,
+                                    const std::vector<ConnectedDeviceInfo>& devices) {
+	const int deadzone = clampDeadzone(cfg.deadzone);
+	std::vector<std::string> items;
+
+	if (snap.keyboardFocused && snap.keyState) {
+		const bool kbIgnored = (cfg.sourceMode == INPUT_SOURCE_CONTROLLER_ONLY);
+		for (int sc = 0; sc < snap.numKeys; ++sc) {
+			if (snap.keyState[sc] == 0) {
+				continue;
+			}
+			SDL_Keycode sym = SDL_GetKeyFromScancode((SDL_Scancode) sc);
+			std::string item = "Key: " + sanitizeKeyLabel(sym);
+			if (kbIgnored) {
+				item += " [ignored]";
+			}
+			items.push_back(item);
 		}
 	}
 
-	return evaluateGbaKeyMask(cfg, snap);
+	for (size_t d = 0; d < snap.devices.size(); ++d) {
+		const ControllerSnapshot& dev = snap.devices[d];
+		std::string devPrefix;
+		if (d < devices.size()) {
+			devPrefix = sanitizeAsciiText(devices[d].name, "Device");
+		} else {
+			char dbuf[32];
+			std::snprintf(dbuf, sizeof(dbuf), "Device #%zu", d + 1);
+			devPrefix = dbuf;
+		}
+		if (devPrefix.size() > 18) {
+			devPrefix = devPrefix.substr(0, 15) + "...";
+		}
+
+		bool devIgnored = (cfg.sourceMode == INPUT_SOURCE_KEYBOARD_ONLY);
+		if (!devIgnored && !cfg.selectedDeviceGuid.empty()) {
+			if (dev.guid != cfg.selectedDeviceGuid || dev.guidOrdinal != cfg.selectedDeviceOrdinal) {
+				devIgnored = true;
+			}
+		}
+		const char* ignSuffix = devIgnored ? " [ignored]" : "";
+
+		if (dev.isGameController) {
+			for (size_t b = 0; b < dev.controllerButtons.size(); ++b) {
+				if (dev.controllerButtons[b]) {
+					InputBinding tb(BIND_CONTROLLER_BUTTON, (int) b);
+					items.push_back(devPrefix + " -> " + formatBindingLabel(tb, nullptr) + ignSuffix);
+				}
+			}
+			for (size_t a = 0; a < dev.controllerAxes.size(); ++a) {
+				int16_t val = dev.controllerAxes[a];
+				if (std::abs((int) val) > deadzone) {
+					InputBinding tb(BIND_CONTROLLER_AXIS, (int) a, val > 0 ? 1 : -1);
+					items.push_back(devPrefix + " -> " + formatBindingLabel(tb, nullptr) + ignSuffix);
+				}
+			}
+		} else {
+			for (size_t b = 0; b < dev.joyButtons.size(); ++b) {
+				if (dev.joyButtons[b]) {
+					InputBinding tb(BIND_JOY_BUTTON, (int) b);
+					items.push_back(devPrefix + " -> " + formatBindingLabel(tb, nullptr) + ignSuffix);
+				}
+			}
+			for (size_t a = 0; a < dev.joyAxes.size(); ++a) {
+				int16_t val = dev.joyAxes[a];
+				if (std::abs((int) val) > deadzone) {
+					InputBinding tb(BIND_JOY_AXIS, (int) a, val > 0 ? 1 : -1);
+					items.push_back(devPrefix + " -> " + formatBindingLabel(tb, nullptr) + ignSuffix);
+				}
+			}
+			for (size_t h = 0; h < dev.joyHats.size(); ++h) {
+				uint8_t hv = dev.joyHats[h];
+				if (hv == SDL_HAT_CENTERED) {
+					continue;
+				}
+				const int dirs[4] = { SDL_HAT_UP, SDL_HAT_RIGHT, SDL_HAT_DOWN, SDL_HAT_LEFT };
+				for (int di = 0; di < 4; ++di) {
+					if (hv & dirs[di]) {
+						InputBinding tb(BIND_JOY_HAT, (int) h, 0, dirs[di]);
+						items.push_back(devPrefix + " -> " + formatBindingLabel(tb, nullptr) + ignSuffix);
+					}
+				}
+			}
+		}
+	}
+
+	if (items.empty()) {
+		return "";
+	}
+	const size_t maxItems = 8;
+	std::string summary;
+	size_t limit = std::min(items.size(), maxItems);
+	for (size_t i = 0; i < limit; ++i) {
+		if (i > 0) {
+			summary += ", ";
+		}
+		summary += items[i];
+	}
+	if (items.size() > maxItems) {
+		char moreBuf[32];
+		std::snprintf(moreBuf, sizeof(moreBuf), ", +%zu more", items.size() - maxItems);
+		summary += moreBuf;
+	}
+	return summary;
+}
+
+std::string pollActiveRawInputsSummary(const InputConfig& cfg, const struct mSDLEvents* events, bool windowHasKeyboardFocus) {
+	InputSnapshot snap;
+	std::vector<ConnectedDeviceInfo> infos;
+	captureLiveInputSnapshot(events, windowHasKeyboardFocus, snap, infos);
+	return describeActiveRawInputs(cfg, snap, infos);
 }
 
 void beginCapture(InputCaptureState& cap,
@@ -844,6 +1052,9 @@ CaptureResult processCaptureEvent(InputCaptureState& cap,
 			cancelCapture(cap);
 			return CAPTURE_CANCELLED;
 		}
+		if (cfg.sourceMode == INPUT_SOURCE_CONTROLLER_ONLY) {
+			return CAPTURE_NONE;
+		}
 		if ((Sint32) (nowTicks - cap.ignoreEventsUntilTick) < 0) {
 			return CAPTURE_NONE;
 		}
@@ -851,6 +1062,10 @@ CaptureResult processCaptureEvent(InputCaptureState& cap,
 		outBinding.kind = BIND_KEY;
 		outBinding.code = (int) ev.key.keysym.sym;
 		return CAPTURE_BOUND;
+	}
+
+	if (cfg.sourceMode == INPUT_SOURCE_KEYBOARD_ONLY) {
+		return CAPTURE_NONE;
 	}
 
 	if ((Sint32) (nowTicks - cap.ignoreEventsUntilTick) < 0) {

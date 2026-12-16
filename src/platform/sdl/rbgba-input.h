@@ -35,6 +35,12 @@ enum InputBindKind {
 	BIND_JOY_HAT
 };
 
+enum InputSourceMode {
+	INPUT_SOURCE_BOTH = 0,
+	INPUT_SOURCE_CONTROLLER_ONLY = 1,
+	INPUT_SOURCE_KEYBOARD_ONLY = 2
+};
+
 struct InputBinding {
 	InputBindKind kind = BIND_NONE;
 	int code = 0;
@@ -66,6 +72,27 @@ struct InputConfig {
 	int deadzone = kDefaultDeadzone;
 	std::string selectedDeviceGuid;
 	int selectedDeviceOrdinal = 0;
+	InputSourceMode sourceMode = INPUT_SOURCE_BOTH;
+};
+
+struct LiveInputEvaluation {
+	uint16_t keyMask;
+	bool slotActive[GBA_KEY_MAX][kInputSlotCount];
+	bool leftStickActive[4]; // 0=Up, 1=Down, 2=Left, 3=Right
+	bool anyKeyboardActive;
+	bool anyControllerActive;
+
+	LiveInputEvaluation()
+	    : keyMask(0), anyKeyboardActive(false), anyControllerActive(false) {
+		for (int k = 0; k < GBA_KEY_MAX; ++k) {
+			for (int s = 0; s < kInputSlotCount; ++s) {
+				slotActive[k][s] = false;
+			}
+		}
+		for (int i = 0; i < 4; ++i) {
+			leftStickActive[i] = false;
+		}
+	}
 };
 
 struct ConnectedDeviceInfo {
@@ -148,8 +175,12 @@ std::vector<ConnectedDeviceInfo> listConnectedDevices(const struct mSDLEvents* e
 struct SDL_JoystickCombo* findSelectedJoystickCombo(const InputConfig& cfg, const struct mSDLEvents* events);
 SDL_GameController* findSelectedController(const InputConfig& cfg, const struct mSDLEvents* events);
 
+LiveInputEvaluation evaluateGbaInputs(const InputConfig& cfg, const InputSnapshot& snap);
+LiveInputEvaluation pollLiveGbaInputs(const InputConfig& cfg, const struct mSDLEvents* events, bool windowHasKeyboardFocus);
 uint16_t evaluateGbaKeyMask(const InputConfig& cfg, const InputSnapshot& snap);
 uint16_t pollLiveGbaKeyMask(const InputConfig& cfg, const struct mSDLEvents* events, bool windowHasKeyboardFocus);
+std::string describeActiveRawInputs(const InputConfig& cfg, const InputSnapshot& snap, const std::vector<ConnectedDeviceInfo>& devices);
+std::string pollActiveRawInputsSummary(const InputConfig& cfg, const struct mSDLEvents* events, bool windowHasKeyboardFocus);
 
 void beginCapture(InputCaptureState& cap,
                   const struct mSDLEvents* events,

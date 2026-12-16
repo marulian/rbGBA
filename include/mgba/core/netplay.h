@@ -16,6 +16,7 @@ CXX_GUARD_START
 #include <mgba/internal/gba/dma.h>
 #include <mgba/internal/gba/sio.h>
 #include <mgba/internal/gba/sio/lockstep.h>
+#include <mgba/core/netplay-rendezvous.h>
 #include <mgba-util/socket.h>
 #include <mgba-util/threading.h>
 
@@ -53,6 +54,12 @@ struct mCoreNetplayConfig {
 	int maxRollback;
 	int runAheadFrames;
 	int timeoutMs;
+
+	// Optional NAT traversal via a rendezvous server (see netplay-rendezvous.h).
+	// Host: set rendezvousHost to get a room code. Client: set roomCode to join by code.
+	char rendezvousHost[256];
+	int rendezvousPort;
+	char roomCode[RBGBA_RV_CODE_LEN + 2];
 };
 
 struct mCoreMultiGBA;
@@ -192,6 +199,21 @@ struct mCoreNetplayContext {
 	volatile uint8_t lobbyConnectedMask;
 	char errorMessage[256];
 
+	// NAT traversal state. roomCode is published to the UI once the host registers.
+	bool rvActive;
+	struct Address rvServerAddr;
+	int rvServerPort;
+	char roomCode[RBGBA_RV_CODE_LEN + 2];
+	volatile bool roomCodeReady;
+	uint64_t rvLastKeepaliveMs;
+	struct {
+		bool active;
+		struct Address addr;
+		int port;
+		uint64_t untilMs;
+		uint64_t lastSendMs;
+	} rvPunch[8];
+
 	struct mCoreNetplayInputSlot localInputs[mCORE_NETPLAY_INPUT_RING];
 	struct mCoreNetplayRemoteSlot remoteInputs[mCORE_NETPLAY_MAX_PLAYERS][mCORE_NETPLAY_INPUT_RING];
 	uint32_t confirmedRemoteFrame[mCORE_NETPLAY_MAX_PLAYERS];
@@ -289,6 +311,7 @@ void mCoreNetplayDeinit(struct mCoreNetplayContext* ctx);
 void mCoreNetplaySetLocalKeys(struct mCoreNetplayContext* ctx, uint16_t keys);
 void mCoreNetplayAddLocalKeys(struct mCoreNetplayContext* ctx, uint16_t keys);
 void mCoreNetplayClearLocalKeys(struct mCoreNetplayContext* ctx, uint16_t keys);
+bool mCoreNetplayGetRoomCode(struct mCoreNetplayContext* ctx, char* out, size_t outLen);
 uint16_t mCoreNetplayGetLocalKeys(struct mCoreNetplayContext* ctx);
 
 CXX_GUARD_END

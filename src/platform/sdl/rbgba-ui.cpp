@@ -113,6 +113,10 @@ struct UiSettings {
 	std::string netplayRemoteRom;
 	std::string netplaySlotRoms[mCORE_NETPLAY_MAX_PLAYERS];
 	int netplayRequestedSlot = 0; // 0 = Auto, 1..3
+	bool netplayUseRoomCode = false; // true: connect through the rendezvous server using a room code
+	std::string netplayRendezvousHost;
+	int netplayRendezvousPort = RBGBA_RV_DEFAULT_PORT;
+	std::string netplayRoomCode;
 
 	// Input
 	rbgba::InputConfig input;
@@ -121,6 +125,7 @@ struct UiSettings {
 #else
 	bool showTouchControls = false;
 #endif
+	bool autoHideTouchWithGamepad = true;
 
 	UiSettings() {
 		rbgba::initDefaultInputConfig(input);
@@ -157,7 +162,12 @@ static std::string dirnameOf(const std::string& path) {
 
 static std::string getUiIniPath() {
 	char dir[PATH_MAX] = {0};
-	mCoreConfigDirectory(dir, sizeof(dir));
+	const char* dataDir = getenv("RBGBA_DATA_DIR");
+	if (dataDir && dataDir[0]) {
+		snprintf(dir, sizeof(dir), "%s", dataDir);
+	} else {
+		mCoreConfigDirectory(dir, sizeof(dir));
+	}
 #ifdef _WIN32
 	_mkdir(dir);
 #else
@@ -218,6 +228,7 @@ static void loadUiSettings(UiSettings& cfg) {
 		else if (k == "linearFilter") cfg.linearFilter = (atoi(v.c_str()) != 0);
 		else if (k == "showHud") cfg.showHud = (atoi(v.c_str()) != 0);
 		else if (k == "showTouchControls") cfg.showTouchControls = (atoi(v.c_str()) != 0);
+		else if (k == "autoHideTouchWithGamepad") cfg.autoHideTouchWithGamepad = (atoi(v.c_str()) != 0);
 		else if (k == "volume") cfg.volume = std::max(0, std::min(100, atoi(v.c_str())));
 		else if (k == "muted") cfg.muted = (atoi(v.c_str()) != 0);
 		else if (k == "netplayMode") cfg.netplayMode = (atoi(v.c_str()) != 0) ? 1 : 0;
@@ -233,10 +244,18 @@ static void loadUiSettings(UiSettings& cfg) {
 		else if (k == "netplayMixedRoms") cfg.netplayMixedRoms = (atoi(v.c_str()) != 0);
 		else if (k == "netplayRemoteRom") cfg.netplayRemoteRom = v;
 		else if (k == "netplayRequestedSlot") cfg.netplayRequestedSlot = std::max(0, std::min(3, atoi(v.c_str())));
+		else if (k == "netplayUseRoomCode") cfg.netplayUseRoomCode = (atoi(v.c_str()) != 0);
+		else if (k == "netplayRendezvousHost") cfg.netplayRendezvousHost = v;
+		else if (k == "netplayRendezvousPort") cfg.netplayRendezvousPort = std::max(1, std::min(65535, atoi(v.c_str())));
+		else if (k == "netplayRoomCode") cfg.netplayRoomCode = v;
 		else if (k == "inputLeftStickAsDpad") cfg.input.leftStickAsDpad = (atoi(v.c_str()) != 0);
 		else if (k == "inputDeadzone") cfg.input.deadzone = std::max(rbgba::kMinDeadzone, std::min(rbgba::kMaxDeadzone, atoi(v.c_str())));
 		else if (k == "inputDeviceGuid") cfg.input.selectedDeviceGuid = v;
 		else if (k == "inputDeviceOrdinal") cfg.input.selectedDeviceOrdinal = std::max(0, atoi(v.c_str()));
+		else if (k == "inputSourceMode") {
+			int m = std::max(0, std::min(2, atoi(v.c_str())));
+			cfg.input.sourceMode = (rbgba::InputSourceMode) m;
+		}
 		else if (k.rfind("inputBind.", 0) == 0) {
 			std::string rest = k.substr(10);
 			size_t dot = rest.rfind('.');
@@ -286,6 +305,7 @@ static void saveUiSettings(const UiSettings& cfg) {
 	fprintf(f, "linearFilter=%d\n", cfg.linearFilter ? 1 : 0);
 	fprintf(f, "showHud=%d\n", cfg.showHud ? 1 : 0);
 	fprintf(f, "showTouchControls=%d\n", cfg.showTouchControls ? 1 : 0);
+	fprintf(f, "autoHideTouchWithGamepad=%d\n", cfg.autoHideTouchWithGamepad ? 1 : 0);
 	fprintf(f, "volume=%d\n", cfg.volume);
 	fprintf(f, "muted=%d\n", cfg.muted ? 1 : 0);
 
@@ -302,6 +322,10 @@ static void saveUiSettings(const UiSettings& cfg) {
 	fprintf(f, "netplayMixedRoms=%d\n", cfg.netplayMixedRoms ? 1 : 0);
 	fprintf(f, "netplayRemoteRom=%s\n", cfg.netplayRemoteRom.c_str());
 	fprintf(f, "netplayRequestedSlot=%d\n", cfg.netplayRequestedSlot);
+	fprintf(f, "netplayUseRoomCode=%d\n", cfg.netplayUseRoomCode ? 1 : 0);
+	fprintf(f, "netplayRendezvousHost=%s\n", cfg.netplayRendezvousHost.c_str());
+	fprintf(f, "netplayRendezvousPort=%d\n", cfg.netplayRendezvousPort);
+	fprintf(f, "netplayRoomCode=%s\n", cfg.netplayRoomCode.c_str());
 	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
 		fprintf(f, "netplaySlotRom%d=%s\n", i, cfg.netplaySlotRoms[i].c_str());
 	}
@@ -312,6 +336,7 @@ static void saveUiSettings(const UiSettings& cfg) {
 	fprintf(f, "inputDeadzone=%d\n", cfg.input.deadzone);
 	fprintf(f, "inputDeviceGuid=%s\n", cfg.input.selectedDeviceGuid.c_str());
 	fprintf(f, "inputDeviceOrdinal=%d\n", cfg.input.selectedDeviceOrdinal);
+	fprintf(f, "inputSourceMode=%d\n", (int) cfg.input.sourceMode);
 	for (int k = 0; k < GBA_KEY_MAX; ++k) {
 		for (int s = 0; s < rbgba::kInputSlotCount; ++s) {
 			fprintf(f, "inputBind.%s.%d=%s\n",
@@ -562,6 +587,10 @@ struct NetplayLaunchParams {
 	int inputDelay = 1;
 	int maxRollback = 6;
 	int runAheadFrames = 0;
+	bool useRendezvous = false;
+	std::string rendezvousHost;
+	int rendezvousPort = RBGBA_RV_DEFAULT_PORT;
+	std::string roomCode;
 	std::string slotRoms[mCORE_NETPLAY_MAX_PLAYERS];
 	std::string remoteRom;
 	std::string biosPath;
@@ -599,7 +628,7 @@ struct AppRuntime {
 	unsigned gameH = 0;
 
 	bool isNetplay = false;
-	bool netplayCtxInit = false;
+	volatile bool netplayCtxInit = false;
 	struct mCoreNetplayContext netplayCtx = {};
 	NetplayLaunchParams npParams;
 	Thread handshakeThread = 0;
@@ -617,6 +646,8 @@ struct AppRuntime {
 	char bufBios[1024] = {};
 	char bufNetRom[1024] = {};
 	char bufJoinHost[256] = {};
+	char bufRendezvousHost[256] = {};
+	char bufRoomCode[16] = {};
 	char bufRemoteRom[1024] = {};
 	char bufSlotRoms[mCORE_NETPLAY_MAX_PLAYERS][1024] = {};
 
@@ -626,6 +657,7 @@ struct AppRuntime {
 
 	// Controls UI & live input tracking
 	bool showControlsWindow = false;
+	bool wasUiPopupOpen = false;
 	rbgba::InputCaptureState inputCapture;
 	uint16_t lastAppliedKeys = 0;
 	bool hasAppliedKeys = false;
@@ -644,6 +676,8 @@ static void syncBuffersFromSettings(AppRuntime& app) {
 	snprintf(app.bufBios, sizeof(app.bufBios), "%s", app.settings.biosPath.c_str());
 	snprintf(app.bufNetRom, sizeof(app.bufNetRom), "%s", app.settings.netplayRom.c_str());
 	snprintf(app.bufJoinHost, sizeof(app.bufJoinHost), "%s", app.settings.netplayJoinHost.c_str());
+	snprintf(app.bufRendezvousHost, sizeof(app.bufRendezvousHost), "%s", app.settings.netplayRendezvousHost.c_str());
+	snprintf(app.bufRoomCode, sizeof(app.bufRoomCode), "%s", app.settings.netplayRoomCode.c_str());
 	snprintf(app.bufRemoteRom, sizeof(app.bufRemoteRom), "%s", app.settings.netplayRemoteRom.c_str());
 	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
 		snprintf(app.bufSlotRoms[i], sizeof(app.bufSlotRoms[i]), "%s", app.settings.netplaySlotRoms[i].c_str());
@@ -655,6 +689,8 @@ static void syncSettingsFromBuffers(AppRuntime& app) {
 	app.settings.biosPath = trimStr(app.bufBios);
 	app.settings.netplayRom = trimStr(app.bufNetRom);
 	app.settings.netplayJoinHost = trimStr(app.bufJoinHost);
+	app.settings.netplayRendezvousHost = trimStr(app.bufRendezvousHost);
+	app.settings.netplayRoomCode = trimStr(app.bufRoomCode);
 	app.settings.netplayRemoteRom = trimStr(app.bufRemoteRom);
 	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
 		app.settings.netplaySlotRoms[i] = trimStr(app.bufSlotRoms[i]);
@@ -1159,8 +1195,17 @@ static THREAD_ENTRY netplayHandshakeWorker(void* param) {
 		npCfg.hostPort = p.hostPort;
 		npCfg.numPlayers = p.numPlayers;
 		npCfg.timeoutMs = 120000;
+		if (p.useRendezvous) {
+			snprintf(npCfg.rendezvousHost, sizeof(npCfg.rendezvousHost), "%s", p.rendezvousHost.c_str());
+			npCfg.rendezvousPort = p.rendezvousPort;
+		}
 	} else {
 		npCfg.role = mNETPLAY_ROLE_CLIENT;
+		if (p.useRendezvous) {
+			snprintf(npCfg.rendezvousHost, sizeof(npCfg.rendezvousHost), "%s", p.rendezvousHost.c_str());
+			npCfg.rendezvousPort = p.rendezvousPort;
+			snprintf(npCfg.roomCode, sizeof(npCfg.roomCode), "%s", p.roomCode.c_str());
+		}
 		snprintf(npCfg.joinHost, sizeof(npCfg.joinHost), "%s", p.joinHost.c_str());
 		npCfg.joinPort = p.joinPort;
 		if (p.requestedSlot >= 1) {
@@ -1283,7 +1328,20 @@ static bool startNetplay(AppRuntime& app, const NetplayLaunchParams& params) {
 		setErrorBanner(app, "Host UDP port must be between 1 and 65535.");
 		return false;
 	}
-	if (!params.isHost && (params.joinHost.empty() || params.joinPort < 1 || params.joinPort > 65535)) {
+	if (params.useRendezvous) {
+		if (params.rendezvousHost.empty() || params.rendezvousPort < 1 || params.rendezvousPort > 65535) {
+			setErrorBanner(app, "Enter the rendezvous server address in the Netplay tab to use room codes.");
+			return false;
+		}
+		if (!params.isHost) {
+			char normCode[RBGBA_RV_CODE_LEN + 2];
+			snprintf(normCode, sizeof(normCode), "%s", params.roomCode.c_str());
+			if (!mRendezvousNormalizeCode(normCode)) {
+				setErrorBanner(app, "Please enter the 6-character room code from the host.");
+				return false;
+			}
+		}
+	} else if (!params.isHost && (params.joinHost.empty() || params.joinPort < 1 || params.joinPort > 65535)) {
 		setErrorBanner(app, "Please enter a valid host IP/address and UDP port.");
 		return false;
 	}
@@ -1487,6 +1545,19 @@ static void renderFileBrowserModal(AppRuntime& app) {
 			fb.selectedPath.clear();
 			refreshFileBrowserEntries(fb);
 		}
+		static const char* const kHandheldRomDirs[] = {"/mnt/sdcard/ROMS", "/mnt/mmc/ROMS", "/userdata/roms", "/roms"};
+		for (const char* romDir : kHandheldRomDirs) {
+			struct stat st;
+			if (stat(romDir, &st) == 0 && S_ISDIR(st.st_mode)) {
+				ImGui::SameLine();
+				if (ImGui::Button("ROMs")) {
+					fb.currentDir = romDir;
+					fb.selectedPath.clear();
+					refreshFileBrowserEntries(fb);
+				}
+				break;
+			}
+		}
 		ImGui::SameLine();
 		if (ImGui::Checkbox("Show All Files", &fb.showAllFiles)) {
 			refreshFileBrowserEntries(fb);
@@ -1501,15 +1572,14 @@ static void renderFileBrowserModal(AppRuntime& app) {
 			bool selected = (fb.selectedPath == e.fullPath);
 			if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick)) {
 				if (e.isDir) {
-					if (ImGui::IsMouseDoubleClicked(0)) {
-						fb.currentDir = e.fullPath;
-						fb.selectedPath.clear();
-						refreshFileBrowserEntries(fb);
-						break;
-					}
+					fb.currentDir = e.fullPath;
+					fb.selectedPath.clear();
+					refreshFileBrowserEntries(fb);
+					break;
 				} else {
 					fb.selectedPath = e.fullPath;
-					if (ImGui::IsMouseDoubleClicked(0)) {
+					bool navActivate = !ImGui::IsMouseClicked(0);
+					if (ImGui::IsMouseDoubleClicked(0) || navActivate) {
 						std::string chosen = fb.selectedPath;
 						FileTargetKind tgt = fb.target;
 						int slot = fb.slotIndex;
@@ -1623,6 +1693,108 @@ static void renderSinglePlayerTab(AppRuntime& app) {
 	}
 }
 
+enum OskMode {
+	OSK_TEXT,   // host names, IP addresses
+	OSK_NUMBER, // ports
+	OSK_CODE,   // room codes (restricted alphabet)
+};
+
+// "Keys" button that opens an on-screen keyboard so every netplay field can be edited
+// with a D-pad / gamepad (handhelds have no physical keyboard). Returns true on the
+// frame the user confirmed a new value, which is then written into `buf`.
+static bool oskButton(const char* id, char* buf, size_t cap, OskMode mode, size_t maxLen) {
+	static std::string work;
+	bool committed = false;
+	ImGui::PushID(id);
+	if (ImGui::Button("Keys", ImVec2(ImGui::GetFontSize() * 4.0f, 0))) {
+		work = buf;
+		ImGui::OpenPopup("On-Screen Keyboard");
+	}
+	const ImGuiViewport* vp = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	if (ImGui::BeginPopupModal("On-Screen Keyboard", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+		static const char* const textRows[] = {"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._:"};
+		static const char* const numberRows[] = {"123", "456", "789", "0"};
+		static const char* const codeRows[] = {"ABCDEFGH", "JKLMNPQR", "STUVWXYZ", "23456789"};
+		const char* const* rows = textRows;
+		if (mode == OSK_NUMBER) {
+			rows = numberRows;
+		} else if (mode == OSK_CODE) {
+			rows = codeRows;
+		}
+
+		ImGui::Text("%s_", work.c_str());
+		ImGui::Separator();
+		int maxCols = (mode == OSK_NUMBER) ? 3 : ((mode == OSK_CODE) ? 8 : 10);
+		float spacingX = ImGui::GetStyle().ItemSpacing.x;
+		float maxRowW = std::max(200.0f, vp->WorkSize.x - 48.0f);
+		float maxKey = (maxRowW - spacingX * (float) (maxCols - 1)) / (float) maxCols;
+		const float key = std::max(24.0f, std::min(ImGui::GetFontSize() * 2.4f, maxKey));
+		bool first = true;
+		for (int r = 0; r < 4; ++r) {
+			for (const char* c = rows[r]; *c; ++c) {
+				if (c != rows[r]) {
+					ImGui::SameLine();
+				}
+				char label[2] = {*c, 0};
+				ImGui::PushID(r * 64 + (int) (c - rows[r]));
+				if (ImGui::Button(label, ImVec2(key, key)) && work.size() < maxLen) {
+					work.push_back(*c);
+				}
+				if (first) {
+					ImGui::SetItemDefaultFocus();
+					first = false;
+				}
+				ImGui::PopID();
+			}
+		}
+		ImGui::Spacing();
+		float actionUnit = std::min(key, (maxRowW - spacingX * 3.0f) / 6.8f);
+		if (ImGui::Button("Backspace", ImVec2(actionUnit * 2.2f, 0)) && !work.empty()) {
+			work.pop_back();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Clear", ImVec2(actionUnit * 1.4f, 0))) {
+			work.clear();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("OK", ImVec2(actionUnit * 1.4f, 0))) {
+			snprintf(buf, cap, "%s", work.c_str());
+			committed = true;
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Cancel", ImVec2(actionUnit * 1.8f, 0))) {
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
+	ImGui::PopID();
+	return committed;
+}
+
+static void textFieldWithKeys(const char* label, const char* id, char* buf, size_t cap, OskMode mode, size_t maxLen,
+                              ImGuiInputTextFlags flags = 0) {
+	ImGui::TextUnformatted(label);
+	ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 4.5f);
+	ImGui::InputText(id, buf, cap, flags);
+	ImGui::SameLine();
+	oskButton(id, buf, cap, mode, maxLen);
+}
+
+static void intFieldWithKeys(const char* label, const char* id, int* value, int lo, int hi) {
+	ImGui::TextUnformatted(label);
+	ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 4.5f);
+	ImGui::InputInt(id, value, 0, 0);
+	*value = std::max(lo, std::min(hi, *value));
+	ImGui::SameLine();
+	char tmp[12];
+	snprintf(tmp, sizeof(tmp), "%d", *value);
+	if (oskButton(id, tmp, sizeof(tmp), OSK_NUMBER, 5)) {
+		*value = std::max(lo, std::min(hi, atoi(tmp)));
+	}
+}
+
 static void renderNetplayTab(AppRuntime& app) {
 	ImGui::TextUnformatted("Role");
 	ImGui::RadioButton("Host Game", &app.settings.netplayMode, 0);
@@ -1639,14 +1811,24 @@ static void renderNetplayTab(AppRuntime& app) {
 	}
 
 	ImGui::Spacing();
-	if (app.settings.netplayMode == 0) {
-		ImGui::InputInt("UDP Port##hostPort", &app.settings.netplayHostPort);
-		app.settings.netplayHostPort = std::max(1, std::min(65535, app.settings.netplayHostPort));
+	ImGui::Checkbox("Online (room code, works behind NAT / routers)", &app.settings.netplayUseRoomCode);
+	if (app.settings.netplayUseRoomCode) {
+		ImGui::TextDisabled("A rendezvous server only introduces the players; game traffic then flows peer-to-peer.");
+		textFieldWithKeys("Rendezvous server", "##rvHost", app.bufRendezvousHost, sizeof(app.bufRendezvousHost), OSK_TEXT, 200);
+		intFieldWithKeys("Server port", "##rvPort", &app.settings.netplayRendezvousPort, 1, 65535);
+		if (app.settings.netplayMode == 0) {
+			ImGui::SliderInt("Players", &app.settings.netplayPlayers, 2, mCORE_NETPLAY_MAX_PLAYERS, "%d players");
+			ImGui::TextDisabled("Your room code is shown once the session is created.");
+		} else {
+			textFieldWithKeys("Room code", "##roomCode", app.bufRoomCode, sizeof(app.bufRoomCode), OSK_CODE, RBGBA_RV_CODE_LEN,
+			                  ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank);
+		}
+	} else if (app.settings.netplayMode == 0) {
+		intFieldWithKeys("UDP Port", "##hostPort", &app.settings.netplayHostPort, 1, 65535);
 		ImGui::SliderInt("Players", &app.settings.netplayPlayers, 2, mCORE_NETPLAY_MAX_PLAYERS, "%d players");
 	} else {
-		ImGui::InputText("Host IP / Address", app.bufJoinHost, sizeof(app.bufJoinHost));
-		ImGui::InputInt("UDP Port##joinPort", &app.settings.netplayJoinPort);
-		app.settings.netplayJoinPort = std::max(1, std::min(65535, app.settings.netplayJoinPort));
+		textFieldWithKeys("Host IP / Address", "##joinHost", app.bufJoinHost, sizeof(app.bufJoinHost), OSK_TEXT, 200);
+		intFieldWithKeys("UDP Port", "##joinPort", &app.settings.netplayJoinPort, 1, 65535);
 	}
 
 	ImGui::Spacing();
@@ -1700,6 +1882,10 @@ static void renderNetplayTab(AppRuntime& app) {
 		p.hostPort = app.settings.netplayHostPort;
 		p.joinHost = app.settings.netplayJoinHost;
 		p.joinPort = app.settings.netplayJoinPort;
+		p.useRendezvous = app.settings.netplayUseRoomCode;
+		p.rendezvousHost = app.settings.netplayRendezvousHost;
+		p.rendezvousPort = app.settings.netplayRendezvousPort;
+		p.roomCode = app.settings.netplayRoomCode;
 		p.numPlayers = app.settings.netplayPlayers;
 		p.requestedSlot = app.settings.netplayRequestedSlot;
 		p.inputDelay = app.settings.netplayDelay;
@@ -1770,6 +1956,10 @@ static void renderSettingsTab(AppRuntime& app) {
 	ImGui::Checkbox("Integer Scaling", &app.settings.integerScaling);
 	ImGui::Checkbox("Bilinear Filtering (Linear vs Nearest)", &app.settings.linearFilter);
 	ImGui::Checkbox("Show In-Game HUD Overlay (F3)", &app.settings.showHud);
+	ImGui::Checkbox("On-Screen Touch Controls", &app.settings.showTouchControls);
+	if (app.settings.showTouchControls) {
+		ImGui::Checkbox("Auto-Hide Touch Overlay When Gamepad Connected", &app.settings.autoHideTouchWithGamepad);
+	}
 
 	ImGui::Spacing();
 	ImGui::Separator();
@@ -1875,6 +2065,10 @@ static void renderMainMenuBar(AppRuntime& app) {
 		if (ImGui::MenuItem("On-Screen Touch Controls", nullptr, &app.settings.showTouchControls)) {
 			saveUiSettings(app.settings);
 		}
+		if (app.settings.showTouchControls &&
+		    ImGui::MenuItem("Auto-Hide Touch on Gamepad", nullptr, &app.settings.autoHideTouchWithGamepad)) {
+			saveUiSettings(app.settings);
+		}
 		ImGui::EndMenu();
 	}
 
@@ -1901,6 +2095,21 @@ static void renderMainMenuBar(AppRuntime& app) {
 			}
 		}
 		ImGui::Separator();
+		if (ImGui::BeginMenu("Input Source")) {
+			if (ImGui::MenuItem("Keyboard + Controller", nullptr, app.settings.input.sourceMode == rbgba::INPUT_SOURCE_BOTH)) {
+				app.settings.input.sourceMode = rbgba::INPUT_SOURCE_BOTH;
+				saveUiSettings(app.settings);
+			}
+			if (ImGui::MenuItem("Controller Only", nullptr, app.settings.input.sourceMode == rbgba::INPUT_SOURCE_CONTROLLER_ONLY)) {
+				app.settings.input.sourceMode = rbgba::INPUT_SOURCE_CONTROLLER_ONLY;
+				saveUiSettings(app.settings);
+			}
+			if (ImGui::MenuItem("Keyboard Only", nullptr, app.settings.input.sourceMode == rbgba::INPUT_SOURCE_KEYBOARD_ONLY)) {
+				app.settings.input.sourceMode = rbgba::INPUT_SOURCE_KEYBOARD_ONLY;
+				saveUiSettings(app.settings);
+			}
+			ImGui::EndMenu();
+		}
 		if (ImGui::MenuItem("Left Analog Stick -> D-Pad", nullptr, &app.settings.input.leftStickAsDpad)) {
 			saveUiSettings(app.settings);
 		}
@@ -1944,6 +2153,27 @@ static void renderControlsWindow(AppRuntime& app) {
 
 	std::vector<rbgba::ConnectedDeviceInfo> devices = rbgba::listConnectedDevices(&app.events);
 	SDL_GameController* activeCtrl = rbgba::findSelectedController(app.settings.input, &app.events);
+
+	// Input source selector
+	const char* sourceLabels[] = {
+		"Keyboard + Controller (Both)",
+		"Controller Only (Ignores Keyboard)",
+		"Keyboard Only (Ignores Controllers)"
+	};
+	int srcIdx = (int) app.settings.input.sourceMode;
+	if (srcIdx < 0 || srcIdx > 2) {
+		srcIdx = 0;
+	}
+	ImGui::TextUnformatted("Input Source:");
+	ImGui::SetNextItemWidth(-1);
+	if (ImGui::Combo("##inputSource", &srcIdx, sourceLabels, 3)) {
+		app.settings.input.sourceMode = (rbgba::InputSourceMode) srcIdx;
+		saveUiSettings(app.settings);
+	}
+	if (app.settings.input.sourceMode == rbgba::INPUT_SOURCE_CONTROLLER_ONLY) {
+		ImGui::TextDisabled("Keyboard input ignored in-game and while binding (Esc still cancels).");
+	}
+	ImGui::Spacing();
 
 	// Connected device selector
 	int selectedIdx = -1;
@@ -2080,29 +2310,38 @@ static void renderControlsWindow(AppRuntime& app) {
 	}
 
 	ImGui::Spacing();
-	uint16_t liveMask = 0;
+	bool focused = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	rbgba::LiveInputEvaluation liveEval;
+	std::string rawInputsSummary;
 	if (!app.inputCapture.active) {
-		bool focused = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
-		liveMask = rbgba::pollLiveGbaKeyMask(app.settings.input, &app.events, focused);
+		liveEval = rbgba::pollLiveGbaInputs(app.settings.input, &app.events, focused);
+		rawInputsSummary = rbgba::pollActiveRawInputsSummary(app.settings.input, &app.events, focused);
 	}
 
-	float tableHeight = std::max(180.0f, ImGui::GetContentRegionAvail().y - 54.0f);
+	float monitorHeight = (app.settings.input.sourceMode == rbgba::INPUT_SOURCE_BOTH && liveEval.anyKeyboardActive && liveEval.anyControllerActive) ? 98.0f : 78.0f;
+	float tableHeight = std::max(160.0f, ImGui::GetContentRegionAvail().y - monitorHeight);
 	ImGuiTableFlags tableFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp;
 	if (ImGui::BeginTable("ControlsTable", 3, tableFlags, ImVec2(-1, tableHeight))) {
-		ImGui::TableSetupColumn("GBA Button", ImGuiTableColumnFlags_WidthFixed, 130.0f);
+		ImGui::TableSetupColumn("GBA Button", ImGuiTableColumnFlags_WidthFixed, 145.0f);
 		ImGui::TableSetupColumn("Input 1 (Keyboard)", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableSetupColumn("Input 2 (Controller)", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableHeadersRow();
 
 		for (int i = 0; i < GBA_KEY_MAX; ++i) {
 			GBAKey gbaKey = rbgba::kDisplayKeyOrder[i];
-			bool isPressed = (liveMask & (1u << gbaKey)) != 0;
+			bool isPressed = (liveEval.keyMask & (1u << gbaKey)) != 0;
+			bool fromStick = (gbaKey == GBA_KEY_UP && liveEval.leftStickActive[0]) ||
+			                 (gbaKey == GBA_KEY_DOWN && liveEval.leftStickActive[1]) ||
+			                 (gbaKey == GBA_KEY_LEFT && liveEval.leftStickActive[2]) ||
+			                 (gbaKey == GBA_KEY_RIGHT && liveEval.leftStickActive[3]);
 			ImGui::TableNextRow();
 
 			ImGui::TableSetColumnIndex(0);
 			ImGui::AlignTextToFramePadding();
 			if (isPressed) {
-				ImGui::TextColored(ImVec4(0.35f, 0.92f, 0.45f, 1.0f), "%s [ON]", rbgba::gbaKeyDisplayName(gbaKey));
+				ImGui::TextColored(ImVec4(0.35f, 0.92f, 0.45f, 1.0f), "%s [ON]%s",
+				                   rbgba::gbaKeyDisplayName(gbaKey),
+				                   fromStick ? " (Stick)" : "");
 			} else {
 				ImGui::TextUnformatted(rbgba::gbaKeyDisplayName(gbaKey));
 			}
@@ -2114,15 +2353,23 @@ static void renderControlsWindow(AppRuntime& app) {
 				bool isListeningThis = app.inputCapture.active &&
 				                       app.inputCapture.targetKey == gbaKey &&
 				                       app.inputCapture.targetSlot == slot;
+				bool isSlotActive = !isListeningThis && liveEval.slotActive[gbaKey][slot];
 				const rbgba::InputBinding& b = app.settings.input.bindings[gbaKey][slot];
 				std::string btnLabel = isListeningThis ? "Listening..." : rbgba::formatBindingLabel(b, activeCtrl);
 
+				bool pushedColors = false;
 				if (isListeningThis) {
 					ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.80f, 0.50f, 0.16f, 1.0f));
 					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.58f, 0.22f, 1.0f));
+					pushedColors = true;
+				} else if (isSlotActive) {
+					ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.56f, 0.28f, 1.0f));
+					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.66f, 0.36f, 1.0f));
+					pushedColors = true;
 				} else if (!b.isBound()) {
 					ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.20f, 0.26f, 1.0f));
 					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.27f, 0.34f, 1.0f));
+					pushedColors = true;
 				}
 
 				float availW = ImGui::GetContentRegionAvail().x;
@@ -2140,7 +2387,7 @@ static void renderControlsWindow(AppRuntime& app) {
 					saveUiSettings(app.settings);
 				}
 
-				if (isListeningThis || !b.isBound()) {
+				if (pushedColors) {
 					ImGui::PopStyleColor(2);
 				}
 
@@ -2162,6 +2409,18 @@ static void renderControlsWindow(AppRuntime& app) {
 	}
 
 	ImGui::Spacing();
+	if (!app.inputCapture.active) {
+		if (rawInputsSummary.empty()) {
+			ImGui::TextDisabled("Live Inputs: (none)");
+		} else {
+			ImGui::TextWrapped("Live Inputs: %s", rawInputsSummary.c_str());
+		}
+		if (app.settings.input.sourceMode == rbgba::INPUT_SOURCE_BOTH && liveEval.anyKeyboardActive && liveEval.anyControllerActive) {
+			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.28f, 1.0f),
+			                   "Warning: Keyboard and Controller are both firing! If Steam/DS4Windows is mapping buttons to keys, switch Input Source to 'Controller Only'.");
+		}
+	}
+
 	ImGui::TextDisabled("Hotkeys: Alt+Enter Fullscreen | F3 HUD | F1 Fullscreen Menu | Tab Fast-Forward | ` Rewind");
 	ImGui::SameLine(ImGui::GetContentRegionAvail().x - 86);
 	if (ImGui::Button("Close", ImVec2(90, 0))) {
@@ -2182,7 +2441,11 @@ static void renderLauncher(AppRuntime& app) {
 
 	ImGui::TextColored(ImVec4(0.45f, 0.72f, 1.0f, 1.0f), "rbGBA");
 	ImGui::SameLine();
-	ImGui::TextDisabled("GBA / GB / GBC Emulator with Rollback Netplay & Run-Ahead (based on mGBA %s)", projectVersion);
+	if (vp->WorkSize.x < 780.0f) {
+		ImGui::TextDisabled("GBA/GB/GBC | Netplay & Run-Ahead (mGBA %s)", projectVersion);
+	} else {
+		ImGui::TextDisabled("GBA / GB / GBC Emulator with Rollback Netplay & Run-Ahead (based on mGBA %s)", projectVersion);
+	}
 	ImGui::Separator();
 	ImGui::Spacing();
 
@@ -2213,18 +2476,36 @@ static void renderLauncher(AppRuntime& app) {
 static void renderLobbyModal(AppRuntime& app) {
 	const ImGuiViewport* vp = ImGui::GetMainViewport();
 	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSize(ImVec2(460, 0));
+	ImGui::SetNextWindowSize(ImVec2(std::min(460.0f, vp->WorkSize.x - 24.0f), 0));
 	ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
 
 	ImGui::Begin("Netplay Lobby", nullptr, flags);
 
 	if (app.npParams.isHost) {
-		ImGui::Text("Hosting %dP GBA Netplay on UDP port %d", app.npParams.numPlayers, app.npParams.hostPort);
+		if (app.npParams.useRendezvous) {
+			ImGui::Text("Hosting %dP GBA Netplay online", app.npParams.numPlayers);
+		} else {
+			ImGui::Text("Hosting %dP GBA Netplay on UDP port %d", app.npParams.numPlayers, app.npParams.hostPort);
+		}
+	} else if (app.npParams.useRendezvous) {
+		ImGui::Text("Joining room %s...", app.npParams.roomCode.c_str());
 	} else {
 		ImGui::Text("Connecting to %s:%d...", app.npParams.joinHost.c_str(), app.npParams.joinPort);
 	}
 	ImGui::Separator();
 	ImGui::Spacing();
+	if (app.npParams.isHost && app.npParams.useRendezvous) {
+		char roomCodeBuf[RBGBA_RV_CODE_LEN + 2] = {};
+		if (app.netplayCtxInit && mCoreNetplayGetRoomCode(&app.netplayCtx, roomCodeBuf, sizeof(roomCodeBuf))) {
+			ImGui::TextUnformatted("Room code (share it with your friends):");
+			ImGui::SetWindowFontScale(2.2f);
+			ImGui::TextColored(ImVec4(0.35f, 0.90f, 0.45f, 1.0f), "%s", roomCodeBuf);
+			ImGui::SetWindowFontScale(1.0f);
+		} else {
+			ImGui::TextUnformatted("Registering room with the rendezvous server...");
+		}
+		ImGui::Spacing();
+	}
 
 	int stage = app.netplayCtx.lobbyStage;
 	int count = app.netplayCtx.lobbyConnectedCount;
@@ -2264,8 +2545,11 @@ static void renderTouchControlsOverlay(AppRuntime& app) {
 		return;
 	}
 	const ImGuiViewport* vp = ImGui::GetMainViewport();
-	float pad = 16.0f;
-	float btnSize = std::max(46.0f, std::min(72.0f, vp->WorkSize.y * 0.11f));
+	float minDim = std::min(vp->WorkSize.x, vp->WorkSize.y);
+	float pad = std::max(10.0f, minDim * 0.02f);
+	float btnSize = std::max(40.0f, std::min(72.0f, minDim * 0.105f));
+	bool hasGamepad = SDL_JoystickListSize(&app.events.joysticks) > 0;
+	bool showPadButtons = !(app.settings.autoHideTouchWithGamepad && hasGamepad);
 	ImGuiWindowFlags ovFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
 	                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
 	                           ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
@@ -2284,6 +2568,11 @@ static void renderTouchControlsOverlay(AppRuntime& app) {
 			}
 		}
 		ImGui::End();
+	}
+
+	if (!showPadButtons) {
+		ImGui::PopStyleColor(4);
+		return;
 	}
 
 	// Left side: L shoulder + D-Pad
@@ -2521,11 +2810,16 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	int initW = 960;
 	int initH = 640;
 	Uint32 winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+	const char* videoDriver = SDL_GetCurrentVideoDriver();
+	bool isKmsOrHandheld = (videoDriver &&
+	                        (strcmp(videoDriver, "KMSDRM") == 0 || strcmp(videoDriver, "mali") == 0 ||
+	                         strcmp(videoDriver, "fbdev") == 0)) ||
+	                       (getenv("RBGBA_HANDHELD") && atoi(getenv("RBGBA_HANDHELD")) != 0);
 #ifdef __ANDROID__
 	winFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
 	app.fullscreen = true;
 #endif
-	if (initialGraphicsOpts && initialGraphicsOpts->fullscreen) {
+	if (isKmsOrHandheld || app.settings.fullscreen || (initialGraphicsOpts && initialGraphicsOpts->fullscreen)) {
 		winFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 		app.fullscreen = true;
 	}
@@ -2537,7 +2831,9 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		return 1;
 	}
 #ifndef __ANDROID__
-	SDL_SetWindowMinimumSize(app.window, 640, 440);
+	if (!isKmsOrHandheld) {
+		SDL_SetWindowMinimumSize(app.window, 640, 440);
+	}
 #endif
 
 	app.glCtx = SDL_GL_CreateContext(app.window);
@@ -2575,18 +2871,23 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	applyImGuiTheme();
 #ifdef __ANDROID__
 	{
+		int initW = 0, initH = 0;
+		SDL_GetWindowSize(app.window, &initW, &initH);
+		float minDim = (float) std::min(initW, initH);
+		float maxScaleForScreen = (minDim > 0.0f) ? std::max(1.1f, minDim / 520.0f) : 2.5f;
 		float ddpi = 160.0f;
 		if (SDL_GetDisplayDPI(0, &ddpi, nullptr, nullptr) == 0 && ddpi > 160.0f) {
-			float scale = std::max(1.5f, std::min(2.5f, ddpi / 160.0f));
+			float scale = std::max(1.2f, std::min(std::min(2.5f, maxScaleForScreen), ddpi / 160.0f));
 			ImGui::GetStyle().ScaleAllSizes(scale * 0.7f);
 			io.FontGlobalScale = scale;
 		} else {
-			io.FontGlobalScale = 1.6f;
+			io.FontGlobalScale = std::min(1.6f, maxScaleForScreen);
 		}
 	}
 #endif
 
 	ImGui_ImplSDL2_InitForOpenGL(app.window, app.glCtx);
+	ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
 #ifdef RBGBA_UI_USE_GLES
 	ImGui_ImplOpenGL3_Init("#version 100");
 #else
@@ -2645,6 +2946,23 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				continue;
 			}
 
+			if (ev.type == SDL_CONTROLLERBUTTONDOWN && app.fullscreen && app.state == SESSION_RUNNING) {
+				bool toggleMenu = (ev.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE);
+				if (!toggleMenu &&
+				    (ev.cbutton.button == SDL_CONTROLLER_BUTTON_START || ev.cbutton.button == SDL_CONTROLLER_BUTTON_BACK)) {
+					SDL_GameController* ctrl = SDL_GameControllerFromInstanceID(ev.cbutton.which);
+					if (ctrl &&
+					    SDL_GameControllerGetButton(ctrl, SDL_CONTROLLER_BUTTON_START) &&
+					    SDL_GameControllerGetButton(ctrl, SDL_CONTROLLER_BUTTON_BACK)) {
+						toggleMenu = true;
+					}
+				}
+				if (toggleMenu) {
+					app.showMenuInFullscreen = !app.showMenuInFullscreen;
+					continue;
+				}
+			}
+
 			if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
 				SDL_Keycode sym = ev.key.keysym.sym;
 				Uint16 mod = ev.key.keysym.mod;
@@ -2668,7 +2986,9 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				bool uiBlockingGame = app.showControlsWindow || app.inputCapture.active ||
 				                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 				if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
-					if (!uiBlockingGame && !rbgba::isKeyBoundToGba(app.settings.input, ev.key.keysym.sym)) {
+					if (!uiBlockingGame &&
+					    app.settings.input.sourceMode != rbgba::INPUT_SOURCE_CONTROLLER_ONLY &&
+					    !rbgba::isKeyBoundToGba(app.settings.input, ev.key.keysym.sym)) {
 						mSDLHandleEvent(&app.thread, &app.player, &ev);
 					}
 				} else if (ev.type == SDL_WINDOWEVENT) {
@@ -2728,6 +3048,32 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		}
 #endif
 
+		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.wasUiPopupOpen || app.showMenuInFullscreen;
+		bool allowUiGamepadNav = allowUiKeyboardNav && !app.inputCapture.active;
+		if (allowUiKeyboardNav) {
+			io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+		} else {
+			io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+		}
+		if (allowUiGamepadNav) {
+			io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+			std::vector<SDL_GameController*> navPads;
+			size_t joyCount = SDL_JoystickListSize(&app.events.joysticks);
+			navPads.reserve(joyCount);
+			for (size_t i = 0; i < joyCount; ++i) {
+				const struct SDL_JoystickCombo* combo = SDL_JoystickListGetConstPointer(&app.events.joysticks, i);
+				if (combo && combo->controller) {
+					navPads.push_back(combo->controller);
+				}
+			}
+			ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual,
+			                              navPads.empty() ? nullptr : navPads.data(),
+			                              (int) navPads.size());
+		} else {
+			io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+			ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
+		}
+
 #ifdef RBGBA_UI_USE_GLES
 		ImGui_ImplOpenGL3_NewFrame();
 #else
@@ -2737,7 +3083,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		ImGui::NewFrame();
 
 		if (app.state == SESSION_RUNNING) {
-			bool uiBlockingGame = app.showControlsWindow || app.inputCapture.active ||
+			bool uiBlockingGame = app.showControlsWindow || app.inputCapture.active || app.showMenuInFullscreen ||
 			                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 			bool hasKeyboardFocus = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
 			uint16_t keys = uiBlockingGame ? 0 : (rbgba::pollLiveGbaKeyMask(app.settings.input, &app.events, hasKeyboardFocus) | app.touchKeys);
@@ -2764,6 +3110,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		renderFileBrowserModal(app);
 #endif
 
+		app.wasUiPopupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 		ImGui::Render();
 		int winW = 0, winH = 0;
 		SDL_GL_GetDrawableSize(app.window, &winW, &winH);

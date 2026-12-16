@@ -13,6 +13,7 @@ set(SOURCE_FILES
 	map-cache.c
 	mem-search.c
 	netplay.c
+	netplay-rendezvous.c
 	rewind.c
 	run-ahead.c
 	serialize.c
