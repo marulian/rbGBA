@@ -794,6 +794,9 @@ jobs:
     runs-on: ubuntu-22.04-arm
     container:
       image: debian:bullseye
+    defaults:
+      run:
+        shell: bash
     env:
       VERSION: ${{ needs.prepare-version.outputs.version }}
 
