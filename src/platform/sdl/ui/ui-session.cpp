@@ -104,16 +104,7 @@ static struct mCore* createNetplayAuxCore(AppRuntime& app, const char* romPath) 
 		free(core);
 		return nullptr;
 	}
-	mCoreInitConfig(core, RBGBA_PORT);
-	mCoreLoadForeignConfig(core, &app.core->config);
-	mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
-	mCoreConfigSetOverrideIntValue(&core->config, "cheatAutosave", 0);
-	mCoreConfigSetOverrideIntValue(&core->config, "gba.forceGbp", 0);
-	mCoreConfigSetOverrideIntValue(&core->config, "allowOpposingDirections", 0);
-	mCoreConfigSetOverrideIntValue(&core->config, "vbaBugCompat", 1);
-	mCoreConfigSetOverrideIntValue(&core->config, "frameskip", 0);
-	mCoreConfigSetOverrideValue(&core->config, "idleOptimization", "ignore");
-	mCoreLoadForeignConfig(core, &core->config);
+	applyNetplayConfigSnapshotToCore(app.npParams, core);
 	if (!mCoreLoadFile(core, romPath)) {
 		mCoreConfigDeinit(&core->config);
 		core->deinit(core);
@@ -290,7 +281,7 @@ bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struct mArgu
 
 	mInputMapInit(&core->inputMap, &GBAInputInfo);
 	syncCoreConfigFromSettings(app);
-	applyAppConfigToCore(app, core, cliArgs, false);
+	applyAppConfigToCore(app, core, cliArgs);
 
 	if (!mCoreLoadFile(core, romPath.c_str())) {
 		cleanupSessionCores(app);
@@ -422,10 +413,9 @@ static THREAD_ENTRY netplayHandshakeWorker(void* param) {
 		THREAD_EXIT(0);
 	}
 
-	app->core = core;
-	initBaseOpts(&app->baseOpts);
 	mInputMapInit(&core->inputMap, &GBAInputInfo);
-	applyAppConfigToCore(*app, core, nullptr, true);
+	applyNetplayConfigSnapshotToCore(p, core);
+	app->core = core;
 
 	if (!mCoreLoadFile(core, p.localRom.c_str())) {
 		snprintf(app->netplayCtx.errorMessage, sizeof(app->netplayCtx.errorMessage),
@@ -616,6 +606,7 @@ bool startNetplay(AppRuntime& app, const NetplayLaunchParams& params) {
 	addRecentRom(app.settings, params.localRom);
 	saveAppConfig(app);
 	syncBuffersFromSettings(app);
+	app.npParams.configIniSnapshot = serializeAppConfigSnapshot(app);
 
 	app.statusBanner.clear();
 	app.state = SESSION_NETPLAY_CONNECTING;

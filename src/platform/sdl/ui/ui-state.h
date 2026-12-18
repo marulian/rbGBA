@@ -131,6 +131,7 @@ struct NetplayLaunchParams {
 	std::string remoteRom;
 	std::string biosPath;
 	bool useBios = true;
+	std::string configIniSnapshot;
 };
 
 #ifndef _WIN32
@@ -247,7 +248,9 @@ void deinitAppConfig(AppRuntime& app);
 void syncCoreConfigFromSettings(AppRuntime& app);
 void saveAppConfig(AppRuntime& app);
 void addRecentRom(UiSettings& cfg, const std::string& romPath);
-bool applyAppConfigToCore(AppRuntime& app, struct mCore* core, struct mArguments* cliArgs, bool isNetplay);
+std::string serializeAppConfigSnapshot(const AppRuntime& app);
+bool applyAppConfigToCore(AppRuntime& app, struct mCore* core, struct mArguments* cliArgs);
+bool applyNetplayConfigSnapshotToCore(const NetplayLaunchParams& npParams, struct mCore* core);
 void reloadActiveCoreConfig(AppRuntime& app);
 
 // Emulation & netplay session management (ui-session.cpp)

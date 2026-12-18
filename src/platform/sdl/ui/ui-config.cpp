@@ -474,7 +474,33 @@ static void copyAppConfigToCoreConfig(const struct mCoreConfig* src, struct mCor
 	vf->close(vf);
 }
 
-bool applyAppConfigToCore(AppRuntime& app, struct mCore* core, struct mArguments* cliArgs, bool isNetplay) {
+std::string serializeAppConfigSnapshot(const AppRuntime& app) {
+	if (!app.coreConfigInit) {
+		return std::string();
+	}
+	struct VFile* vf = VFileMemChunk(nullptr, 0);
+	if (!vf) {
+		return std::string();
+	}
+	std::string out;
+	if (mCoreConfigSaveVFile(&app.coreConfig, vf)) {
+		ssize_t len = vf->size(vf);
+		if (len > 0) {
+			out.resize((size_t) len);
+			vf->seek(vf, 0, SEEK_SET);
+			ssize_t got = vf->read(vf, &out[0], (size_t) len);
+			if (got < 0) {
+				out.clear();
+			} else if (got < len) {
+				out.resize((size_t) got);
+			}
+		}
+	}
+	vf->close(vf);
+	return out;
+}
+
+bool applyAppConfigToCore(AppRuntime& app, struct mCore* core, struct mArguments* cliArgs) {
 	if (!core) {
 		return false;
 	}
@@ -494,21 +520,47 @@ bool applyAppConfigToCore(AppRuntime& app, struct mCore* core, struct mArguments
 	mCoreConfigSetOverrideIntValue(&core->config, "volume", 0x100);
 	mCoreConfigSetOverrideIntValue(&core->config, "mute", 0);
 
-	if (isNetplay) {
-		mCoreConfigSetOverrideIntValue(&core->config, "useBios", app.npParams.useBios ? 1 : 0);
-		if (!app.npParams.biosPath.empty()) {
-			mCoreConfigSetOverrideValue(&core->config, "bios", app.npParams.biosPath.c_str());
-		}
-		mCoreConfigSetOverrideIntValue(&core->config, "rewindEnable", 0);
-		mCoreConfigSetOverrideIntValue(&core->config, "runAheadFrames", 0);
-		mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
-		mCoreConfigSetOverrideIntValue(&core->config, "cheatAutosave", 0);
-		mCoreConfigSetOverrideIntValue(&core->config, "gba.forceGbp", 0);
-		mCoreConfigSetOverrideIntValue(&core->config, "allowOpposingDirections", 0);
-		mCoreConfigSetOverrideIntValue(&core->config, "vbaBugCompat", 1);
-		mCoreConfigSetOverrideIntValue(&core->config, "frameskip", 0);
-		mCoreConfigSetOverrideValue(&core->config, "idleOptimization", "ignore");
+	mCoreLoadForeignConfig(core, &core->config);
+	return true;
+}
+
+bool applyNetplayConfigSnapshotToCore(const NetplayLaunchParams& npParams, struct mCore* core) {
+	if (!core) {
+		return false;
 	}
+	struct mCoreOptions opts;
+	initBaseOpts(&opts);
+
+	mCoreInitConfig(core, RBGBA_PORT);
+	mCoreConfigLoadDefaults(&core->config, &opts);
+	mCoreConfigSetDefaultIntValue(&core->config, "logToStdout", true);
+
+	if (!npParams.configIniSnapshot.empty()) {
+		struct VFile* vf = VFileFromConstMemory(npParams.configIniSnapshot.data(), npParams.configIniSnapshot.size());
+		if (vf) {
+			mCoreConfigLoadVFile(&core->config, vf);
+			vf->close(vf);
+		}
+	}
+
+	// Keep core audio unattenuated; SDL applies user volume/mute without stalling audio sync.
+	mCoreConfigSetOverrideIntValue(&core->config, "volume", 0x100);
+	mCoreConfigSetOverrideIntValue(&core->config, "mute", 0);
+
+	// Deterministic netplay overrides applied identically to primary, aux, and run-ahead cores.
+	mCoreConfigSetOverrideIntValue(&core->config, "useBios", npParams.useBios ? 1 : 0);
+	if (!npParams.biosPath.empty()) {
+		mCoreConfigSetOverrideValue(&core->config, "bios", npParams.biosPath.c_str());
+	}
+	mCoreConfigSetOverrideIntValue(&core->config, "rewindEnable", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "runAheadFrames", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "cheatAutosave", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "gba.forceGbp", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "allowOpposingDirections", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "vbaBugCompat", 1);
+	mCoreConfigSetOverrideIntValue(&core->config, "frameskip", 0);
+	mCoreConfigSetOverrideValue(&core->config, "idleOptimization", "ignore");
 
 	mCoreLoadForeignConfig(core, &core->config);
 	return true;

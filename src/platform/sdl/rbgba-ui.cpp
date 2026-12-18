@@ -234,7 +234,10 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		SDL_Event ev;
 		while (SDL_PollEvent(&ev)) {
 			if (ev.type == SDL_JOYDEVICEADDED || ev.type == SDL_JOYDEVICEREMOVED) {
-				mSDLHandleHotplugEvent(&app.events, &ev, app.core ? mCoreConfigGetInput(&app.core->config) : nullptr);
+				const struct Configuration* hotplugCfg = (app.state == SESSION_RUNNING && app.core)
+				    ? mCoreConfigGetInput(&app.core->config)
+				    : (app.coreConfigInit ? mCoreConfigGetInput(&app.coreConfig) : nullptr);
+				mSDLHandleHotplugEvent(&app.events, &ev, hotplugCfg);
 				if (app.state == SESSION_RUNNING) {
 					syncPlayerJoystick(app);
 				}
