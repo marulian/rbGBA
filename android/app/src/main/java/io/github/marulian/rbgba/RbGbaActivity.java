@@ -17,6 +17,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class RbGbaActivity extends SDLActivity {
     private static final int REQUEST_OPEN_DOCUMENT = 1001;
@@ -24,6 +25,7 @@ public class RbGbaActivity extends SDLActivity {
     private static final int REQUEST_OPEN_DOCUMENT_TREE = 1003;
     private int pendingKind = 0;
     private final ConcurrentHashMap<String, Uri> pendingExportUris = new ConcurrentHashMap<>();
+    private final AtomicLong exportCounter = new AtomicLong(0);
 
     public static native void nativeOnFilePicked(String path);
     public static native void nativeOnFilePickCancelled();
@@ -212,7 +214,10 @@ public class RbGbaActivity extends SDLActivity {
         if (displayName == null || displayName.trim().isEmpty()) {
             displayName = defaultNameForKind(kind);
         }
-        displayName = displayName.replaceAll("[/\\\\:*?\"<>|]", "_");
+        displayName = displayName.trim().replaceAll("[/\\\\:*?\"<>|]", "_");
+        if (displayName.equals(".") || displayName.equals("..")) {
+            displayName = defaultNameForKind(kind);
+        }
         File baseDir = getExternalFilesDir(null);
         if (baseDir == null) {
             baseDir = getFilesDir();
@@ -221,7 +226,8 @@ public class RbGbaActivity extends SDLActivity {
         if (!exportDir.exists() && !exportDir.mkdirs()) {
             return null;
         }
-        File outFile = new File(exportDir, displayName);
+        String uniqueName = System.nanoTime() + "_" + exportCounter.incrementAndGet() + "_" + displayName;
+        File outFile = new File(exportDir, uniqueName);
         return outFile.getAbsolutePath();
     }
 
