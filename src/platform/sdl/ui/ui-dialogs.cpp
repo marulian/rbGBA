@@ -925,6 +925,9 @@ void renderFileBrowserModal(AppRuntime& app) {
 		}
 		bool confirmedOverwrite = false;
 		std::string confirmedOverwritePath;
+		float confirmMaxW = std::min(520.0f, vp->WorkSize.x * 0.9f);
+		ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(280.0f, confirmMaxW), 0.0f),
+		                                    ImVec2(confirmMaxW, vp->WorkSize.y * 0.85f));
 		ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 		if (ImGui::BeginPopupModal("Confirm Overwrite", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
 			ImGui::TextWrapped("File already exists:\n%s\n\nDo you want to replace it?", fb.pendingOverwritePath.c_str());
