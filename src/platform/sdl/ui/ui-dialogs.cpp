@@ -75,6 +75,20 @@ std::string ensureFileExtension(const std::string& path, FileDialogKind kind) {
 	return path + "." + defExt;
 }
 
+bool isValidSaveFilename(const std::string& name) {
+	std::string trimmed = trimStr(name);
+	if (trimmed.empty() || trimmed == "." || trimmed == "..") {
+		return false;
+	}
+	for (size_t i = 0; i < trimmed.size(); ++i) {
+		char c = trimmed[i];
+		if (c == '/' || c == '\\' || (unsigned char) c < 0x20) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool fileMatchesDialogKind(const std::string& name, FileDialogKind kind) {
 	if (kind == DIALOG_ANY_FILE) {
 		return true;
@@ -597,6 +611,9 @@ void requestOpenFile(AppRuntime& app, FileDialogKind kind, const std::string& in
 	app.fileBrowser.popupTitle = title.empty() ? defaultDialogTitle(kind, DIALOG_MODE_OPEN) : title;
 	app.fileBrowser.selectedPath.clear();
 	app.fileBrowser.saveFilename[0] = '\0';
+	app.fileBrowser.pendingOverwritePath.clear();
+	app.fileBrowser.saveError.clear();
+	app.fileBrowser.saveErrorFor.clear();
 	app.fileBrowser.onPicked = onPicked;
 	if (!initialDir.empty()) {
 		app.fileBrowser.currentDir = initialDir;
@@ -629,6 +646,9 @@ void requestSaveFile(AppRuntime& app, FileDialogKind kind, const std::string& in
 	app.fileBrowser.popupTitle = title.empty() ? defaultDialogTitle(kind, DIALOG_MODE_SAVE) : title;
 	app.fileBrowser.selectedPath.clear();
 	snprintf(app.fileBrowser.saveFilename, sizeof(app.fileBrowser.saveFilename), "%s", defaultName.c_str());
+	app.fileBrowser.pendingOverwritePath.clear();
+	app.fileBrowser.saveError.clear();
+	app.fileBrowser.saveErrorFor.clear();
 	app.fileBrowser.onPicked = onPicked;
 	if (!initialDir.empty()) {
 		app.fileBrowser.currentDir = initialDir;
@@ -660,6 +680,9 @@ void requestSelectFolder(AppRuntime& app, const std::string& initialDir, const s
 	app.fileBrowser.popupTitle = title.empty() ? defaultDialogTitle(DIALOG_ANY_FILE, DIALOG_MODE_FOLDER) : title;
 	app.fileBrowser.selectedPath.clear();
 	app.fileBrowser.saveFilename[0] = '\0';
+	app.fileBrowser.pendingOverwritePath.clear();
+	app.fileBrowser.saveError.clear();
+	app.fileBrowser.saveErrorFor.clear();
 	app.fileBrowser.onPicked = onPicked;
 	if (!initialDir.empty()) {
 		app.fileBrowser.currentDir = initialDir;
@@ -682,6 +705,9 @@ static void finishFileBrowserPick(AppRuntime& app, const std::string& chosen) {
 	FileBrowserState& fb = app.fileBrowser;
 	FilePickCallback cb = fb.onPicked;
 	fb.onPicked = nullptr;
+	fb.pendingOverwritePath.clear();
+	fb.saveError.clear();
+	fb.saveErrorFor.clear();
 	fb.open = false;
 	ImGui::CloseCurrentPopup();
 	if (cb && !chosen.empty()) {
@@ -707,6 +733,8 @@ void renderFileBrowserModal(AppRuntime& app) {
 			std::string parent = dirnameOf(fb.currentDir);
 			fb.currentDir = parent.empty() ? "/" : parent;
 			fb.selectedPath.clear();
+			fb.saveError.clear();
+			fb.saveErrorFor.clear();
 			refreshFileBrowserEntries(fb);
 		}
 		ImGui::SameLine();
@@ -714,6 +742,8 @@ void renderFileBrowserModal(AppRuntime& app) {
 			const char* home = getenv("HOME");
 			fb.currentDir = (home && home[0]) ? home : "/";
 			fb.selectedPath.clear();
+			fb.saveError.clear();
+			fb.saveErrorFor.clear();
 			refreshFileBrowserEntries(fb);
 		}
 		static const char* const kHandheldRomDirs[] = {"/mnt/sdcard/ROMS", "/mnt/mmc/ROMS", "/userdata/roms", "/roms"};
@@ -724,6 +754,8 @@ void renderFileBrowserModal(AppRuntime& app) {
 				if (ImGui::Button("ROMs")) {
 					fb.currentDir = romDir;
 					fb.selectedPath.clear();
+					fb.saveError.clear();
+					fb.saveErrorFor.clear();
 					refreshFileBrowserEntries(fb);
 				}
 				break;
@@ -738,8 +770,36 @@ void renderFileBrowserModal(AppRuntime& app) {
 		ImGui::TextWrapped("Dir: %s", fb.currentDir.c_str());
 		ImGui::Separator();
 
-		float footerReserve = (fb.mode == DIALOG_MODE_SAVE) ? -76.0f : -42.0f;
-		ImGui::BeginChild("FileList", ImVec2(-1, footerReserve), ImGuiChildFlags_Border);
+		std::string trimmedName;
+		bool saveNameValid = false;
+		std::string saveInlineError;
+		if (fb.mode == DIALOG_MODE_SAVE) {
+			trimmedName = trimStr(fb.saveFilename);
+			saveNameValid = isValidSaveFilename(trimmedName);
+			if (!fb.saveError.empty() && trimmedName != fb.saveErrorFor) {
+				fb.saveError.clear();
+				fb.saveErrorFor.clear();
+			}
+			if (!trimmedName.empty() && !saveNameValid) {
+				saveInlineError = "Invalid file name (cannot contain '/' or '\\' or be '.' / '..').";
+			} else if (!fb.saveError.empty()) {
+				saveInlineError = fb.saveError;
+			}
+		}
+
+		const float spacingY = ImGui::GetStyle().ItemSpacing.y;
+		float footerHeight = ImGui::GetFrameHeightWithSpacing() + spacingY;
+		if (fb.mode == DIALOG_MODE_SAVE) {
+			footerHeight = ImGui::GetTextLineHeightWithSpacing()
+			             + ImGui::GetFrameHeightWithSpacing() * 2.0f
+			             + spacingY;
+			if (!saveInlineError.empty()) {
+				footerHeight += ImGui::GetTextLineHeightWithSpacing();
+			}
+		}
+		bool requestOverwritePopup = false;
+
+		ImGui::BeginChild("FileList", ImVec2(-1, -footerHeight), ImGuiChildFlags_Border);
 		for (size_t i = 0; i < fb.entries.size(); ++i) {
 			const FileBrowserEntry& e = fb.entries[i];
 			std::string label = (e.isDir ? "[DIR] " : "      ") + e.name;
@@ -750,6 +810,8 @@ void renderFileBrowserModal(AppRuntime& app) {
 					if (fb.mode != DIALOG_MODE_FOLDER || ImGui::IsMouseDoubleClicked(0) || navActivate) {
 						fb.currentDir = e.fullPath;
 						fb.selectedPath.clear();
+						fb.saveError.clear();
+						fb.saveErrorFor.clear();
 						refreshFileBrowserEntries(fb);
 						break;
 					} else {
@@ -758,9 +820,11 @@ void renderFileBrowserModal(AppRuntime& app) {
 				} else if (fb.mode == DIALOG_MODE_SAVE) {
 					fb.selectedPath = e.fullPath;
 					snprintf(fb.saveFilename, sizeof(fb.saveFilename), "%s", e.name.c_str());
-					bool navActivate = !ImGui::IsMouseClicked(0);
-					if (ImGui::IsMouseDoubleClicked(0) || navActivate) {
-						finishFileBrowserPick(app, e.fullPath);
+					fb.saveError.clear();
+					fb.saveErrorFor.clear();
+					if (ImGui::IsMouseDoubleClicked(0)) {
+						fb.pendingOverwritePath = e.fullPath;
+						requestOverwritePopup = true;
 						break;
 					}
 				} else {
@@ -777,9 +841,12 @@ void renderFileBrowserModal(AppRuntime& app) {
 
 		if (fb.mode == DIALOG_MODE_SAVE) {
 			textFieldWithKeys("File Name", "##SaveFileName", fb.saveFilename, sizeof(fb.saveFilename), OSK_TEXT, 128);
-			std::string trimmedName = trimStr(fb.saveFilename);
-			bool canSave = !trimmedName.empty();
-			if (!canSave) {
+			trimmedName = trimStr(fb.saveFilename);
+			saveNameValid = isValidSaveFilename(trimmedName);
+			if (!saveInlineError.empty()) {
+				ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", saveInlineError.c_str());
+			}
+			if (!saveNameValid) {
 				ImGui::BeginDisabled();
 			}
 			if (ImGui::Button("Save", ImVec2(110, 0))) {
@@ -788,9 +855,20 @@ void renderFileBrowserModal(AppRuntime& app) {
 					base += '/';
 				}
 				std::string full = ensureFileExtension(base + trimmedName, fb.kind);
-				finishFileBrowserPick(app, full);
+				struct stat st;
+				if (stat(full.c_str(), &st) == 0) {
+					if (S_ISDIR(st.st_mode)) {
+						fb.saveError = "A folder with that name already exists.";
+						fb.saveErrorFor = trimmedName;
+					} else {
+						fb.pendingOverwritePath = full;
+						requestOverwritePopup = true;
+					}
+				} else {
+					finishFileBrowserPick(app, full);
+				}
 			}
-			if (!canSave) {
+			if (!saveNameValid) {
 				ImGui::EndDisabled();
 			}
 		} else if (fb.mode == DIALOG_MODE_FOLDER) {
@@ -802,6 +880,8 @@ void renderFileBrowserModal(AppRuntime& app) {
 				if (ImGui::Button("Open Folder", ImVec2(120, 0))) {
 					fb.currentDir = fb.selectedPath;
 					fb.selectedPath.clear();
+					fb.saveError.clear();
+					fb.saveErrorFor.clear();
 					refreshFileBrowserEntries(fb);
 				}
 			}
@@ -820,12 +900,45 @@ void renderFileBrowserModal(AppRuntime& app) {
 		ImGui::SameLine();
 		if (ImGui::Button("Cancel", ImVec2(110, 0))) {
 			fb.onPicked = nullptr;
+			fb.pendingOverwritePath.clear();
+			fb.saveError.clear();
+			fb.saveErrorFor.clear();
 			fb.open = false;
 			ImGui::CloseCurrentPopup();
+		}
+
+		if (requestOverwritePopup) {
+			ImGui::OpenPopup("Confirm Overwrite");
+		}
+		bool confirmedOverwrite = false;
+		std::string confirmedOverwritePath;
+		ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+		if (ImGui::BeginPopupModal("Confirm Overwrite", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+			ImGui::TextWrapped("File already exists:\n%s\n\nDo you want to replace it?", fb.pendingOverwritePath.c_str());
+			ImGui::Separator();
+			if (ImGui::Button("Cancel", ImVec2(110, 0))) {
+				fb.pendingOverwritePath.clear();
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::SetItemDefaultFocus();
+			ImGui::SameLine();
+			if (ImGui::Button("Replace", ImVec2(110, 0))) {
+				confirmedOverwritePath = fb.pendingOverwritePath;
+				fb.pendingOverwritePath.clear();
+				confirmedOverwrite = true;
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::EndPopup();
+		}
+		if (confirmedOverwrite) {
+			finishFileBrowserPick(app, confirmedOverwritePath);
 		}
 		ImGui::EndPopup();
 	} else if (!fb.open) {
 		fb.onPicked = nullptr;
+		fb.pendingOverwritePath.clear();
+		fb.saveError.clear();
+		fb.saveErrorFor.clear();
 	}
 }
 #endif

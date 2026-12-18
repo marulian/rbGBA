@@ -167,6 +167,9 @@ struct FileBrowserState {
 	std::string currentDir;
 	std::string selectedPath;
 	char saveFilename[256] = {};
+	std::string pendingOverwritePath;
+	std::string saveError;
+	std::string saveErrorFor;
 	std::vector<FileBrowserEntry> entries;
 	FilePickCallback onPicked;
 };
@@ -285,6 +288,7 @@ void handleCliAutoLaunch(AppRuntime& app, struct mArguments* args, struct mGraph
 
 // File pickers & On-Screen Keyboard (ui-dialogs.cpp)
 std::string ensureFileExtension(const std::string& path, FileDialogKind kind);
+bool isValidSaveFilename(const std::string& name);
 bool fileMatchesDialogKind(const std::string& name, FileDialogKind kind);
 void applyPickedFile(AppRuntime& app, FileTargetKind target, int slotIdx, const std::string& picked);
 void requestFilePick(AppRuntime& app, FileDialogKind kind, FileTargetKind target, int slotIdx, const std::string& initialDir);
