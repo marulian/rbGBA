@@ -136,6 +136,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	std::unique_ptr<AppRuntime> appPtr(new AppRuntime());
 	AppRuntime& app = *appPtr;
 	initAppConfig(app);
+	initSolarSensor(app);
 	syncBuffersFromSettings(app);
 	app.initialArgs = initialArgs;
 
@@ -303,12 +304,17 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 			if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
 				SDL_Keycode sym = ev.key.keysym.sym;
 				Uint16 mod = ev.key.keysym.mod;
-				if (sym == SDLK_F3 && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_F3)) {
+				if ((mod & KMOD_CTRL) && sym == SDLK_h) {
 					app.settings.showHud = !app.settings.showHud;
 					saveAppConfig(app);
 					continue;
 				}
-				if (sym == SDLK_F1 && app.fullscreen && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_F1)) {
+				if (sym == SDLK_F1 && app.fullscreen && app.state != SESSION_RUNNING &&
+				    !rbgba::isKeyBoundToGba(app.settings.input, SDLK_F1)) {
+					app.showMenuInFullscreen = !app.showMenuInFullscreen;
+					continue;
+				}
+				if ((mod & KMOD_CTRL) && sym == SDLK_m && app.fullscreen && app.state == SESSION_RUNNING) {
 					app.showMenuInFullscreen = !app.showMenuInFullscreen;
 					continue;
 				}
@@ -319,13 +325,100 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				}
 			}
 
+			if (ev.type == SDL_WINDOWEVENT &&
+			    (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST || ev.window.event == SDL_WINDOWEVENT_HIDDEN)) {
+				setFastForwardHeld(app, false);
+				setRewindingHeld(app, false);
+			}
+
 			if (app.state == SESSION_RUNNING) {
-				bool uiBlockingGame = app.showControlsWindow || app.inputCapture.active ||
+				bool uiBlockingGame = app.showControlsWindow || app.showRomInfoWindow || app.showAutofireWindow ||
+				                      app.statePicker.open || app.inputCapture.active ||
 				                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+				if (ev.type == SDL_KEYUP && !app.isNetplay) {
+					SDL_Keycode sym = ev.key.keysym.sym;
+					if (sym == SDLK_TAB && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_TAB)) {
+						setFastForwardHeld(app, false);
+					} else if (sym == SDLK_BACKQUOTE && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_BACKQUOTE)) {
+						setRewindingHeld(app, false);
+					}
+				}
+				if (ev.type == SDL_KEYDOWN && !uiBlockingGame && !app.isNetplay) {
+					SDL_Keycode sym = ev.key.keysym.sym;
+					Uint16 mod = ev.key.keysym.mod;
+					bool ctrl = (mod & KMOD_CTRL) != 0;
+					bool shift = (mod & KMOD_SHIFT) != 0;
+					bool alt = (mod & KMOD_ALT) != 0;
+					bool handledHotkey = false;
+
+					if (sym == SDLK_TAB && !ctrl && !alt && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_TAB)) {
+						if (shift) {
+							if (!ev.key.repeat) {
+								setFastForwardToggled(app, !app.fastForwardToggled);
+							}
+						} else {
+							setFastForwardHeld(app, true);
+						}
+						handledHotkey = true;
+					} else if (sym == SDLK_BACKQUOTE && !ctrl && !alt && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_BACKQUOTE)) {
+						if (shift) {
+							if (!ev.key.repeat) {
+								rewindStepBack(app, 0);
+							}
+						} else {
+							setRewindingHeld(app, true);
+						}
+						handledHotkey = true;
+					} else if (!ev.key.repeat) {
+						if (sym == SDLK_BACKSLASH && !ctrl && !alt && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_BACKSLASH)) {
+							frameAdvanceSession(app);
+							handledHotkey = true;
+						} else if (ctrl && !alt) {
+							if (sym == SDLK_p) {
+								mCoreThreadTogglePause(&app.thread);
+								handledHotkey = true;
+							} else if (sym == SDLK_n) {
+								frameAdvanceSession(app);
+								handledHotkey = true;
+							} else if (sym == SDLK_r) {
+								mCoreThreadReset(&app.thread);
+								handledHotkey = true;
+							} else if (sym == SDLK_b) {
+								rewindStepBack(app, 1);
+								handledHotkey = true;
+							}
+						} else if (!ctrl && !alt && sym == SDLK_F10) {
+							openSavestatePicker(app, shift);
+							handledHotkey = true;
+						} else if (!ctrl && !alt && sym == SDLK_F11) {
+							if (shift) {
+								undoSaveState(app);
+							} else {
+								undoLoadState(app);
+							}
+							handledHotkey = true;
+						} else if (!ctrl && !alt && sym >= SDLK_F1 && sym <= SDLK_F9 &&
+						           (shift || !rbgba::isKeyBoundToGba(app.settings.input, sym))) {
+							int slot = (int) (sym - SDLK_F1 + 1);
+							if (shift) {
+								saveStateSlot(app, slot);
+							} else {
+								loadStateSlot(app, slot);
+							}
+							handledHotkey = true;
+						}
+					}
+					if (handledHotkey) {
+						continue;
+					}
+				}
 				if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
-					if (!uiBlockingGame &&
+					SDL_Keycode sym = ev.key.keysym.sym;
+					bool skipLegacy = (sym == SDLK_TAB || sym == SDLK_BACKQUOTE || sym == SDLK_BACKSLASH ||
+					                   (sym >= SDLK_F1 && sym <= SDLK_F11));
+					if (!skipLegacy && !uiBlockingGame &&
 					    app.settings.input.sourceMode != rbgba::INPUT_SOURCE_CONTROLLER_ONLY &&
-					    !rbgba::isKeyBoundToGba(app.settings.input, ev.key.keysym.sym)) {
+					    !rbgba::isKeyBoundToGba(app.settings.input, sym)) {
 						mSDLHandleEvent(&app.thread, &app.player, &ev);
 					}
 				} else if (ev.type == SDL_WINDOWEVENT) {
@@ -352,6 +445,11 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 					ensureVideoBuffers(app, w, h);
 				}
 				if (mCoreSyncWaitFrameStart(&app.thread.impl->sync)) {
+					tickAutofireFrame(app);
+					app.forceFrameRefresh = false;
+					uploadGameFrame(app);
+				} else if (app.forceFrameRefresh) {
+					app.forceFrameRefresh = false;
 					uploadGameFrame(app);
 				}
 				mCoreSyncWaitFrameEnd(&app.thread.impl->sync);
@@ -362,7 +460,8 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		pollAndroidFilePick(app);
 #endif
 
-		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.wasUiPopupOpen || app.showMenuInFullscreen;
+		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.showRomInfoWindow ||
+		                          app.showAutofireWindow || app.statePicker.open || app.wasUiPopupOpen || app.showMenuInFullscreen;
 		bool allowUiGamepadNav = allowUiKeyboardNav && !app.inputCapture.active;
 		if (allowUiKeyboardNav) {
 			io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -397,10 +496,18 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		ImGui::NewFrame();
 
 		if (app.state == SESSION_RUNNING) {
-			bool uiBlockingGame = app.showControlsWindow || app.inputCapture.active || app.showMenuInFullscreen ||
+			bool uiBlockingGame = app.showControlsWindow || app.showRomInfoWindow || app.showAutofireWindow ||
+			                      app.statePicker.open || app.inputCapture.active || app.showMenuInFullscreen ||
 			                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+			if (uiBlockingGame) {
+				setFastForwardHeld(app, false);
+				setRewindingHeld(app, false);
+			}
 			bool hasKeyboardFocus = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
-			uint16_t keys = uiBlockingGame ? 0 : (rbgba::pollLiveGbaKeyMask(app.settings.input, &app.events, hasKeyboardFocus) | app.touchKeys);
+			uint16_t polled = uiBlockingGame ? 0 : (rbgba::pollLiveGbaKeyMask(app.settings.input, &app.events, hasKeyboardFocus) | app.touchKeys);
+			uint16_t keys = (uiBlockingGame || app.isNetplay)
+			    ? polled
+			    : computeAutofireKeys(polled, app.autofireEnabled, app.autofirePulseMask, app.settings.autofireOnlyWhenHeld);
 			applyLiveKeysToSession(app, keys);
 		}
 
@@ -420,6 +527,13 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		if (app.showControlsWindow) {
 			renderControlsWindow(app);
 		}
+		if (app.showRomInfoWindow) {
+			renderRomInfoWindow(app);
+		}
+		if (app.showAutofireWindow) {
+			renderAutofireWindow(app);
+		}
+		renderSavestatePickerModal(app);
 #ifndef _WIN32
 		renderFileBrowserModal(app);
 #endif
@@ -450,6 +564,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	ImGui_ImplSDL2_Shutdown();
 	ImGui::DestroyContext();
 
+	destroySavestatePickerTextures(app);
 	if (app.gameTex) {
 		glDeleteTextures(1, &app.gameTex);
 		app.gameTex = 0;

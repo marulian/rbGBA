@@ -267,6 +267,26 @@ static void loadSettingsFromCoreConfig(const struct mCoreConfig* cfg, UiSettings
 	if (mCoreConfigGetBoolValue(cfg, "mute", &bVal)) {
 		s.muted = bVal;
 	}
+	float fVal = 0.0f;
+	if (mCoreConfigGetFloatValue(cfg, "fastForwardRatio", &fVal)) {
+		if (fVal <= 0.0f) {
+			s.fastForwardRatio = -1.0f;
+		} else {
+			s.fastForwardRatio = std::max(2.0f, std::min(10.0f, fVal));
+		}
+	}
+	if (mCoreConfigGetBoolValue(cfg, "rewindEnable", &bVal)) {
+		s.rewindEnable = bVal;
+	}
+	if (mCoreConfigGetIntValue(cfg, "rewindBufferCapacity", &iVal)) {
+		s.rewindBufferCapacity = std::max(60, std::min(36000, iVal));
+	}
+	if (mCoreConfigGetIntValue(cfg, "rewindBufferInterval", &iVal)) {
+		s.rewindBufferInterval = std::max(1, std::min(60, iVal));
+	}
+	if (mCoreConfigGetIntValue(cfg, "autofireThreshold", &iVal)) {
+		s.autofireThreshold = std::max(1, std::min(10, iVal));
+	}
 
 	const struct Configuration* tbl = &cfg->configTable;
 
@@ -277,6 +297,8 @@ static void loadSettingsFromCoreConfig(const struct mCoreConfig* cfg, UiSettings
 	s.showHud = getSectionBool(tbl, "rbgba.ui", "showHud", s.showHud);
 	s.showTouchControls = getSectionBool(tbl, "rbgba.ui", "showTouchControls", s.showTouchControls);
 	s.autoHideTouchWithGamepad = getSectionBool(tbl, "rbgba.ui", "autoHideTouchWithGamepad", s.autoHideTouchWithGamepad);
+	s.autofireOnlyWhenHeld = getSectionBool(tbl, "rbgba.ui", "autofireOnlyWhenHeld", s.autofireOnlyWhenHeld);
+	s.solarLevel = std::max(0, std::min(10, getSectionInt(tbl, "rbgba.ui", "solarLevel", s.solarLevel)));
 
 	// [rbgba.netplay]
 	s.netplayMode = getSectionInt(tbl, "rbgba.netplay", "mode", s.netplayMode) != 0 ? 1 : 0;
@@ -360,6 +382,11 @@ void syncCoreConfigFromSettings(AppRuntime& app) {
 	int vol = std::max(0, std::min(0x100, (s.volume * 0x100 + 50) / 100));
 	mCoreConfigSetIntValue(cfg, "volume", vol);
 	mCoreConfigSetIntValue(cfg, "mute", s.muted ? 1 : 0);
+	mCoreConfigSetFloatValue(cfg, "fastForwardRatio", s.fastForwardRatio);
+	mCoreConfigSetIntValue(cfg, "rewindEnable", s.rewindEnable ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "rewindBufferCapacity", s.rewindBufferCapacity);
+	mCoreConfigSetIntValue(cfg, "rewindBufferInterval", s.rewindBufferInterval);
+	mCoreConfigSetIntValue(cfg, "autofireThreshold", s.autofireThreshold);
 
 	struct Configuration* tbl = &cfg->configTable;
 
@@ -370,6 +397,8 @@ void syncCoreConfigFromSettings(AppRuntime& app) {
 	ConfigurationSetIntValue(tbl, "rbgba.ui", "showHud", s.showHud ? 1 : 0);
 	ConfigurationSetIntValue(tbl, "rbgba.ui", "showTouchControls", s.showTouchControls ? 1 : 0);
 	ConfigurationSetIntValue(tbl, "rbgba.ui", "autoHideTouchWithGamepad", s.autoHideTouchWithGamepad ? 1 : 0);
+	ConfigurationSetIntValue(tbl, "rbgba.ui", "autofireOnlyWhenHeld", s.autofireOnlyWhenHeld ? 1 : 0);
+	ConfigurationSetIntValue(tbl, "rbgba.ui", "solarLevel", s.solarLevel);
 
 	// [rbgba.netplay]
 	ConfigurationSetIntValue(tbl, "rbgba.netplay", "mode", s.netplayMode);

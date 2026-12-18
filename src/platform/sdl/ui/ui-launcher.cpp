@@ -203,7 +203,7 @@ static void renderSettingsTab(AppRuntime& app) {
 	ImGui::Checkbox("Lock Aspect Ratio", &app.settings.lockAspectRatio);
 	ImGui::Checkbox("Integer Scaling", &app.settings.integerScaling);
 	ImGui::Checkbox("Bilinear Filtering (Linear vs Nearest)", &app.settings.linearFilter);
-	ImGui::Checkbox("Show In-Game HUD Overlay (F3)", &app.settings.showHud);
+	ImGui::Checkbox("Show In-Game HUD Overlay (Ctrl+H)", &app.settings.showHud);
 	ImGui::Checkbox("On-Screen Touch Controls", &app.settings.showTouchControls);
 	if (app.settings.showTouchControls) {
 		ImGui::Checkbox("Auto-Hide Touch Overlay When Gamepad Connected", &app.settings.autoHideTouchWithGamepad);
@@ -231,7 +231,7 @@ static void renderSettingsTab(AppRuntime& app) {
 		std::string s1 = rbgba::formatBindingLabel(app.settings.input.bindings[k][1], activeCtrl);
 		ImGui::BulletText("%s: %s  |  %s", rbgba::gbaKeyDisplayName(k), s0.c_str(), s1.c_str());
 	}
-	ImGui::TextDisabled("Hotkeys: Alt+Enter (Fullscreen) | F3 (HUD) | F1 (Fullscreen Menu)");
+	ImGui::TextDisabled("Hotkeys: Alt+Enter (Fullscreen) | Ctrl+H (HUD) | F1-F9 (States) | Tab (FF) | ` (Rewind)");
 	ImGui::Spacing();
 	if (ImGui::Button("Configure Controls...", ImVec2(200, 32))) {
 		app.showControlsWindow = true;
