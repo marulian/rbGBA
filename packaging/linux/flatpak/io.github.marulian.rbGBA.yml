@@ -47,7 +47,8 @@ modules:
       - -DZLIB_BUILD_TESTING=OFF
       - -DUSE_MINIZIP=OFF
       - -DUSE_LIBZIP=OFF
-      - -DUSE_PNG=OFF
+      - -DUSE_PNG=ON
+      - -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON
       - -DUSE_LZMA=ON
       - -DUSE_FFMPEG=OFF
       - -DUSE_SQLITE3=OFF
@@ -70,6 +71,7 @@ modules:
       - install -Dm644 ../src/third-party/imgui/LICENSE.txt /app/share/licenses/rbGBA/imgui-LICENSE.txt
       - install -Dm644 ../res/licenses/inih.txt /app/share/licenses/rbGBA/inih.txt
       - install -Dm644 ../src/third-party/zlib/LICENSE /app/share/licenses/rbGBA/zlib-LICENSE.txt
+      - install -Dm644 ../src/third-party/libpng/LICENSE /app/share/licenses/rbGBA/libpng-LICENSE.txt
     sources:
       - type: dir
         path: ../../..

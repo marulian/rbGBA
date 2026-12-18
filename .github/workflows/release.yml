@@ -246,7 +246,7 @@ jobs:
             -DBUILD_STATIC=ON -DBUILD_SHARED=OFF `
             -DBUILD_GL=ON -DBUILD_GLES2=ON -DBUILD_GLES3=ON -DUSE_EPOXY=ON `
             -DUSE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DZLIB_BUILD_TESTING=OFF `
-            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=OFF -DUSE_LZMA=ON `
+            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=ON -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON -DUSE_LZMA=ON `
             -DUSE_FFMPEG=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LUA=OFF `
             -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DUSE_DISCORD_RPC=OFF `
             -DENABLE_SCRIPTING=OFF -DENABLE_GDB_STUB=OFF `
@@ -259,7 +259,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
 
           $summary = $cmakeOut -join "`n"
-          foreach ($expected in @('SDL \(2\): ON', 'OpenGL support: libepoxy', 'ZIP support: minizip \(included\)', '7-Zip support: ON')) {
+          foreach ($expected in @('SDL \(2\): ON', 'OpenGL support: libepoxy', 'ZIP support: minizip \(included\)', '7-Zip support: ON', 'Screenshot/advanced savestate support: ON')) {
             if ($summary -notmatch $expected) {
               throw "Expected CMake feature '$expected' missing from configure summary"
             }
@@ -295,6 +295,7 @@ jobs:
           Copy-Item 'src/third-party/imgui/LICENSE.txt' "$stage/licenses/imgui-LICENSE.txt"
           Copy-Item 'res/licenses/inih.txt' "$stage/licenses/inih.txt"
           Copy-Item 'src/third-party/zlib/LICENSE' "$stage/licenses/zlib-LICENSE.txt"
+          Copy-Item 'src/third-party/libpng/LICENSE' "$stage/licenses/libpng-LICENSE.txt"
 
       - name: Audit DLL dependencies
         run: |
@@ -503,7 +504,7 @@ jobs:
             -DBUILD_STATIC=ON -DBUILD_SHARED=OFF \
             -DBUILD_GL=ON -DBUILD_GLES2=ON -DBUILD_GLES3=ON -DUSE_EPOXY=ON \
             -DUSE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DZLIB_BUILD_TESTING=OFF \
-            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=OFF -DUSE_LZMA=ON \
+            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=ON -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON -DUSE_LZMA=ON \
             -DUSE_FFMPEG=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LUA=OFF \
             -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DUSE_DISCORD_RPC=OFF \
             -DENABLE_SCRIPTING=OFF -DENABLE_GDB_STUB=OFF \
@@ -517,6 +518,7 @@ jobs:
           grep -qE 'OpenGL support: libepoxy' cmake-config.log
           grep -qE 'ZIP support: minizip \(included\)' cmake-config.log
           grep -qE '7-Zip support: ON' cmake-config.log
+          grep -qE 'Screenshot/advanced savestate support: ON' cmake-config.log
 
           cmake --build build --target mgba-sdl
           test -x build/sdl/rbGBA
@@ -550,6 +552,7 @@ jobs:
           cp src/third-party/imgui/LICENSE.txt "${STAGE}/licenses/imgui-LICENSE.txt"
           cp res/licenses/inih.txt "${STAGE}/licenses/inih.txt"
           cp src/third-party/zlib/LICENSE "${STAGE}/licenses/zlib-LICENSE.txt"
+          cp src/third-party/libpng/LICENSE "${STAGE}/licenses/libpng-LICENSE.txt"
 
           ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-x86-64\.so\.2|ld-linux-aarch64\.so\.1|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGL\.so\.1|libGLX\.so\.0|libGLdispatch\.so\.0|libOpenGL\.so\.0|libEGL\.so\.1|libX11\.so\.6|libxcb\.so\.1|libXau\.so\.6|libXdmcp\.so\.6|libbsd\.so\.0|libmd\.so\.0|libSDL2-2\.0\.so\.0|libepoxy\.so\.0)$'
           for bin in "${STAGE}/rbGBA" "${STAGE}/lib/libSDL2-2.0.so.0" "${STAGE}/lib/libepoxy.so.0"; do
@@ -691,7 +694,7 @@ jobs:
             -DBUILD_STATIC=ON -DBUILD_SHARED=OFF \
             -DBUILD_GL=ON -DBUILD_GLES2=ON -DBUILD_GLES3=ON -DUSE_EPOXY=ON \
             -DUSE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DZLIB_BUILD_TESTING=OFF \
-            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=OFF -DUSE_LZMA=ON \
+            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=ON -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON -DUSE_LZMA=ON \
             -DUSE_FFMPEG=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LUA=OFF \
             -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DUSE_DISCORD_RPC=OFF \
             -DENABLE_SCRIPTING=OFF -DENABLE_GDB_STUB=OFF \
@@ -743,6 +746,7 @@ jobs:
           cp src/third-party/imgui/LICENSE.txt AppDir/usr/share/licenses/rbGBA/imgui-LICENSE.txt
           cp res/licenses/inih.txt AppDir/usr/share/licenses/rbGBA/inih.txt
           cp src/third-party/zlib/LICENSE AppDir/usr/share/licenses/rbGBA/zlib-LICENSE.txt
+          cp src/third-party/libpng/LICENSE AppDir/usr/share/licenses/rbGBA/libpng-LICENSE.txt
 
           cat << 'EOF' > AppDir/AppRun
           #!/bin/sh
@@ -854,7 +858,7 @@ jobs:
             -DBUILD_STATIC=ON -DBUILD_SHARED=OFF \
             -DBUILD_GL=OFF -DBUILD_GLES2=ON -DBUILD_GLES3=ON -DUSE_EPOXY=OFF \
             -DUSE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DZLIB_BUILD_TESTING=OFF \
-            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=OFF -DUSE_LZMA=ON \
+            -DUSE_MINIZIP=OFF -DUSE_LIBZIP=OFF -DUSE_PNG=ON -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON -DUSE_LZMA=ON \
             -DUSE_FFMPEG=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LUA=OFF \
             -DUSE_JSON_C=OFF -DUSE_FREETYPE=OFF -DUSE_DISCORD_RPC=OFF \
             -DENABLE_SCRIPTING=OFF -DENABLE_GDB_STUB=OFF \
@@ -884,6 +888,7 @@ jobs:
           cp src/third-party/imgui/LICENSE.txt "${STAGE}/licenses/imgui-LICENSE.txt"
           cp res/licenses/inih.txt "${STAGE}/licenses/inih.txt"
           cp src/third-party/zlib/LICENSE "${STAGE}/licenses/zlib-LICENSE.txt"
+          cp src/third-party/libpng/LICENSE "${STAGE}/licenses/libpng-LICENSE.txt"
 
           ALLOWED_RE='^(linux-vdso\.so\.1|ld-linux-aarch64\.so\.1|libc\.so\.6|libm\.so\.6|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libGLESv2\.so\.2|libGLdispatch\.so\.0|libEGL\.so\.1|libSDL2-2\.0\.so\.0)$'
           for bin in "${STAGE}/rbGBA" "${STAGE}/lib/libSDL2-2.0.so.0"; do

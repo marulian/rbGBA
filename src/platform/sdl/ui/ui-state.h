@@ -24,6 +24,7 @@
 #include <SDL_opengl.h>
 #endif
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -42,8 +43,23 @@ enum SessionState {
 enum FileDialogKind {
 	DIALOG_ALL_ROMS = 0,
 	DIALOG_GBA_ROMS = 1,
-	DIALOG_BIOS = 2
+	DIALOG_BIOS = 2,
+	DIALOG_SAVESTATE = 3,
+	DIALOG_PATCH = 4,
+	DIALOG_CHEATS = 5,
+	DIALOG_SAVEGAME = 6,
+	DIALOG_PNG = 7,
+	DIALOG_ANY_FILE = 8
 };
+
+enum FileDialogMode {
+	DIALOG_MODE_OPEN = 0,
+	DIALOG_MODE_SAVE = 1,
+	DIALOG_MODE_FOLDER = 2
+};
+
+struct AppRuntime;
+typedef std::function<void(AppRuntime&, const std::string&)> FilePickCallback;
 
 enum FileTargetKind {
 	TARGET_NONE = 0,
@@ -145,12 +161,14 @@ struct FileBrowserState {
 	bool open = false;
 	bool requestPopup = false;
 	bool showAllFiles = false;
+	FileDialogMode mode = DIALOG_MODE_OPEN;
 	FileDialogKind kind = DIALOG_ALL_ROMS;
-	FileTargetKind target = TARGET_NONE;
-	int slotIndex = 0;
+	std::string popupTitle;
 	std::string currentDir;
 	std::string selectedPath;
+	char saveFilename[256] = {};
 	std::vector<FileBrowserEntry> entries;
+	FilePickCallback onPicked;
 };
 #endif
 
@@ -226,8 +244,8 @@ struct AppRuntime {
 	FileBrowserState fileBrowser;
 #endif
 #ifdef __ANDROID__
-	FileTargetKind pendingAndroidTarget = TARGET_NONE;
-	int pendingAndroidSlot = 0;
+	FileDialogMode pendingAndroidMode = DIALOG_MODE_OPEN;
+	FilePickCallback pendingAndroidCallback;
 #endif
 };
 
@@ -266,8 +284,13 @@ void finishNetplayHandshake(AppRuntime& app);
 void handleCliAutoLaunch(AppRuntime& app, struct mArguments* args, struct mGraphicsOpts* gfx);
 
 // File pickers & On-Screen Keyboard (ui-dialogs.cpp)
+std::string ensureFileExtension(const std::string& path, FileDialogKind kind);
+bool fileMatchesDialogKind(const std::string& name, FileDialogKind kind);
 void applyPickedFile(AppRuntime& app, FileTargetKind target, int slotIdx, const std::string& picked);
 void requestFilePick(AppRuntime& app, FileDialogKind kind, FileTargetKind target, int slotIdx, const std::string& initialDir);
+void requestOpenFile(AppRuntime& app, FileDialogKind kind, const std::string& initialDir, const std::string& title, FilePickCallback onPicked);
+void requestSaveFile(AppRuntime& app, FileDialogKind kind, const std::string& initialDir, const std::string& defaultName, const std::string& title, FilePickCallback onPicked);
+void requestSelectFolder(AppRuntime& app, const std::string& initialDir, const std::string& title, FilePickCallback onPicked);
 #ifndef _WIN32
 void renderFileBrowserModal(AppRuntime& app);
 #endif

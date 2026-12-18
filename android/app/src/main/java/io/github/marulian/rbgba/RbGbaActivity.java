@@ -5,18 +5,25 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class RbGbaActivity extends SDLActivity {
     private static final int REQUEST_OPEN_DOCUMENT = 1001;
+    private static final int REQUEST_CREATE_DOCUMENT = 1002;
+    private static final int REQUEST_OPEN_DOCUMENT_TREE = 1003;
     private int pendingKind = 0;
+    private final ConcurrentHashMap<String, Uri> pendingExportUris = new ConcurrentHashMap<>();
 
     public static native void nativeOnFilePicked(String path);
     public static native void nativeOnFilePickCancelled();
@@ -51,10 +58,83 @@ public class RbGbaActivity extends SDLActivity {
         });
     }
 
+    public void openCreateDocumentPicker(final int kind, final String suggestedName, final String mimeType) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                pendingKind = kind;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType((mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream");
+                if (suggestedName != null && !suggestedName.isEmpty()) {
+                    intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
+                }
+                try {
+                    startActivityForResult(intent, REQUEST_CREATE_DOCUMENT);
+                } catch (Exception e) {
+                    nativeOnFilePickCancelled();
+                }
+            }
+        });
+    }
+
+    public void openDocumentTreePicker() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                try {
+                    startActivityForResult(intent, REQUEST_OPEN_DOCUMENT_TREE);
+                } catch (Exception e) {
+                    nativeOnFilePickCancelled();
+                }
+            }
+        });
+    }
+
+    public void commitExportedFile(final String stagingPath) {
+        if (stagingPath == null) {
+            return;
+        }
+        final Uri uri = pendingExportUris.remove(stagingPath);
+        if (uri == null) {
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File src = new File(stagingPath);
+                if (!src.exists()) {
+                    return;
+                }
+                try (InputStream in = new FileInputStream(src);
+                     OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (out == null) {
+                        return;
+                    }
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                } catch (Exception ignored) {
+                } finally {
+                    src.delete();
+                }
+            }
+        }).start();
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_OPEN_DOCUMENT) {
+        if (requestCode != REQUEST_OPEN_DOCUMENT
+                && requestCode != REQUEST_CREATE_DOCUMENT
+                && requestCode != REQUEST_OPEN_DOCUMENT_TREE) {
             return;
         }
         if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
@@ -64,6 +144,31 @@ public class RbGbaActivity extends SDLActivity {
 
         final Uri uri = data.getData();
         final int kind = pendingKind;
+        if (requestCode == REQUEST_CREATE_DOCUMENT) {
+            String stagingPath = createStagingExportPath(uri, kind);
+            if (stagingPath != null) {
+                pendingExportUris.put(stagingPath, uri);
+                nativeOnFilePicked(stagingPath);
+            } else {
+                nativeOnFilePickCancelled();
+            }
+            return;
+        }
+        if (requestCode == REQUEST_OPEN_DOCUMENT_TREE) {
+            final int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            try {
+                getContentResolver().takePersistableUriPermission(uri, flags);
+            } catch (Exception ignored) {
+            }
+            String folderPath = resolveTreeFolderPath(uri);
+            if (folderPath != null) {
+                nativeOnFilePicked(folderPath);
+            } else {
+                nativeOnFilePickCancelled();
+            }
+            return;
+        }
+
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -77,10 +182,78 @@ public class RbGbaActivity extends SDLActivity {
         }).start();
     }
 
+    private static String subDirForKind(int kind) {
+        switch (kind) {
+            case 2: return "bios";
+            case 3: return "states";
+            case 4: return "patches";
+            case 5: return "cheats";
+            case 6: return "saves";
+            case 7: return "screenshots";
+            default: return "roms";
+        }
+    }
+
+    private static String defaultNameForKind(int kind) {
+        switch (kind) {
+            case 2: return "bios.bin";
+            case 3: return "state.ss0";
+            case 4: return "patch.ips";
+            case 5: return "cheats.cheats";
+            case 6: return "save.sav";
+            case 7: return "screenshot.png";
+            case 8: return "file.bin";
+            default: return "game.gba";
+        }
+    }
+
+    private String createStagingExportPath(Uri uri, int kind) {
+        String displayName = queryDisplayName(uri);
+        if (displayName == null || displayName.trim().isEmpty()) {
+            displayName = defaultNameForKind(kind);
+        }
+        displayName = displayName.replaceAll("[/\\\\:*?\"<>|]", "_");
+        File baseDir = getExternalFilesDir(null);
+        if (baseDir == null) {
+            baseDir = getFilesDir();
+        }
+        File exportDir = new File(baseDir, "exports");
+        if (!exportDir.exists() && !exportDir.mkdirs()) {
+            return null;
+        }
+        File outFile = new File(exportDir, displayName);
+        return outFile.getAbsolutePath();
+    }
+
+    private String resolveTreeFolderPath(Uri treeUri) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            if (docId != null && docId.startsWith("primary:")) {
+                String rel = docId.substring("primary:".length());
+                File ext = Environment.getExternalStorageDirectory();
+                File candidate = rel.isEmpty() ? ext : new File(ext, rel);
+                if (candidate.exists() && candidate.isDirectory() && candidate.canWrite()) {
+                    return candidate.getAbsolutePath();
+                }
+            }
+            String sanitized = (docId != null ? docId : "folder").replaceAll("[^a-zA-Z0-9._-]", "_");
+            File baseDir = getExternalFilesDir(null);
+            if (baseDir == null) {
+                baseDir = getFilesDir();
+            }
+            File fallback = new File(new File(baseDir, "folders"), sanitized);
+            if (fallback.exists() || fallback.mkdirs()) {
+                return fallback.getAbsolutePath();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
     private String copyUriToAppStorage(Uri uri, int kind) {
         String displayName = queryDisplayName(uri);
         if (displayName == null || displayName.trim().isEmpty()) {
-            displayName = (kind == 2) ? "bios.bin" : "game.gba";
+            displayName = defaultNameForKind(kind);
         }
         displayName = displayName.replaceAll("[/\\\\:*?\"<>|]", "_");
 
@@ -88,7 +261,7 @@ public class RbGbaActivity extends SDLActivity {
         if (baseDir == null) {
             baseDir = getFilesDir();
         }
-        File subDir = new File(baseDir, (kind == 2) ? "bios" : "roms");
+        File subDir = new File(baseDir, subDirForKind(kind));
         if (!subDir.exists() && !subDir.mkdirs()) {
             return null;
         }

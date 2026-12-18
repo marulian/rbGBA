@@ -136,7 +136,7 @@ if((BUILD_GL OR BUILD_GLES2 OR BUILD_GLES3) AND SDL_VERSION EQUAL "2")
 		list(APPEND MAIN_SRC ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
 	endif()
 	if(WIN32)
-		list(APPEND SDL_LIBRARY comdlg32)
+		list(APPEND SDL_LIBRARY comdlg32 ole32 shell32 uuid)
 	endif()
 endif()
 
