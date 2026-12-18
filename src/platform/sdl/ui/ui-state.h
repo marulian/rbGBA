@@ -1,0 +1,295 @@
+/* Copyright (c) 2013-2026 Jeffrey Pfau
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+#ifndef RBGBA_UI_STATE_H
+#define RBGBA_UI_STATE_H
+
+#include "rbgba-input.h"
+#include "main.h"
+
+#include <mgba/core/config.h>
+#include <mgba/core/core.h>
+#include <mgba/core/log.h>
+#include <mgba/core/netplay.h>
+#include <mgba/core/thread.h>
+#include <mgba/feature/commandline.h>
+#include <mgba-util/threading.h>
+
+#include <SDL.h>
+#ifdef RBGBA_UI_USE_GLES
+#include <GLES2/gl2.h>
+#else
+#include <SDL_opengl.h>
+#endif
+
+#include <string>
+#include <vector>
+
+#define RBGBA_PORT "sdl"
+#define RBGBA_MAX_RECENTS 10
+
+namespace rbgba {
+namespace ui {
+
+enum SessionState {
+	SESSION_IDLE = 0,
+	SESSION_NETPLAY_CONNECTING = 1,
+	SESSION_RUNNING = 2
+};
+
+enum FileDialogKind {
+	DIALOG_ALL_ROMS = 0,
+	DIALOG_GBA_ROMS = 1,
+	DIALOG_BIOS = 2
+};
+
+enum FileTargetKind {
+	TARGET_NONE = 0,
+	TARGET_SP_ROM,
+	TARGET_OPEN_AND_PLAY,
+	TARGET_BIOS,
+	TARGET_NETPLAY_ROM,
+	TARGET_NETPLAY_REMOTE_ROM,
+	TARGET_NETPLAY_SLOT_ROM
+};
+
+enum OskMode {
+	OSK_TEXT,
+	OSK_NUMBER,
+	OSK_CODE
+};
+
+struct UiSettings {
+	// Single-player
+	std::string lastRom;
+	std::string lastRomDir;
+	std::string biosPath;
+	bool useBios = true;
+	std::vector<std::string> recentRoms;
+	int runAheadFrames = 0;
+	int windowScale = 3;
+	bool fullscreen = false;
+	bool lockAspectRatio = true;
+	bool integerScaling = false;
+	bool linearFilter = false;
+	bool showHud = true;
+	int volume = 100;
+	bool muted = false;
+
+	// Netplay
+	int netplayMode = 0; // 0 = Host, 1 = Join
+	std::string netplayRom;
+	int netplayHostPort = 23456;
+	std::string netplayJoinHost = "127.0.0.1";
+	int netplayJoinPort = 23456;
+	int netplayPlayers = 2;
+	int netplayDelay = 1;
+	int netplayMaxRollback = 6;
+	int netplayRunAhead = 0;
+	int netplayAudioBufferMs = 80; // audio jitter buffer, absorbs rollback/stall hitches
+	bool netplayMixedRoms = false;
+	std::string netplayRemoteRom;
+	std::string netplaySlotRoms[mCORE_NETPLAY_MAX_PLAYERS];
+	int netplayRequestedSlot = 0; // 0 = Auto, 1..3
+	bool netplayUseRoomCode = false; // true: connect through the rendezvous server using a room code
+	std::string netplayRendezvousHost;
+	int netplayRendezvousPort = RBGBA_RV_DEFAULT_PORT;
+	std::string netplayRoomCode;
+
+	// Input
+	rbgba::InputConfig input;
+#ifdef __ANDROID__
+	bool showTouchControls = true;
+#else
+	bool showTouchControls = false;
+#endif
+	bool autoHideTouchWithGamepad = true;
+
+	UiSettings() {
+		rbgba::initDefaultInputConfig(input);
+	}
+};
+
+struct NetplayLaunchParams {
+	bool isHost = true;
+	std::string localRom;
+	int hostPort = 23456;
+	std::string joinHost = "127.0.0.1";
+	int joinPort = 23456;
+	int numPlayers = 2;
+	int requestedSlot = 0;
+	int inputDelay = 1;
+	int maxRollback = 6;
+	int runAheadFrames = 0;
+	bool useRendezvous = false;
+	std::string rendezvousHost;
+	int rendezvousPort = RBGBA_RV_DEFAULT_PORT;
+	std::string roomCode;
+	std::string slotRoms[mCORE_NETPLAY_MAX_PLAYERS];
+	std::string remoteRom;
+	std::string biosPath;
+	bool useBios = true;
+};
+
+#ifndef _WIN32
+struct FileBrowserEntry {
+	std::string name;
+	std::string fullPath;
+	bool isDir = false;
+};
+
+struct FileBrowserState {
+	bool open = false;
+	bool requestPopup = false;
+	bool showAllFiles = false;
+	FileDialogKind kind = DIALOG_ALL_ROMS;
+	FileTargetKind target = TARGET_NONE;
+	int slotIndex = 0;
+	std::string currentDir;
+	std::string selectedPath;
+	std::vector<FileBrowserEntry> entries;
+};
+#endif
+
+struct AppRuntime {
+	SDL_Window* window = nullptr;
+	SDL_GLContext glCtx = nullptr;
+	GLuint gameTex = 0;
+	int texW = 0;
+	int texH = 0;
+
+	UiSettings settings;
+	struct mCoreConfig coreConfig = {};
+	bool coreConfigInit = false;
+
+	SessionState state = SESSION_IDLE;
+	bool running = true;
+	bool fullscreen = false;
+	bool showMenuInFullscreen = false;
+
+	struct mStandardLogger logger = {};
+	struct mSDLEvents events = {};
+	struct mSDLPlayer player = {};
+	struct mSDLAudio audio = {};
+	struct mCoreThread thread = {};
+	struct mCoreOptions baseOpts = {};
+
+	struct mCore* core = nullptr;
+	struct mCore* secondary = nullptr;
+	struct mCore* auxCores[mCORE_NETPLAY_MAX_PLAYERS] = {};
+	struct mCore* raCores[mCORE_NETPLAY_MAX_PLAYERS] = {};
+	mColor* outputBuffer = nullptr;
+	size_t outputBufferStride = 0;
+	uint32_t* uploadBuffer = nullptr;
+	unsigned gameW = 0;
+	unsigned gameH = 0;
+
+	bool isNetplay = false;
+	volatile bool netplayCtxInit = false;
+	struct mCoreNetplayContext netplayCtx = {};
+	NetplayLaunchParams npParams;
+	Thread handshakeThread = 0;
+	bool handshakeThreadActive = false;
+	volatile bool handshakeAbort = false;
+	volatile bool handshakeDone = false;
+	bool handshakeOk = false;
+
+	std::string activeRomName;
+	std::string statusBanner;
+	bool statusIsError = false;
+
+	// Temporary edit buffers for ImGui inputs
+	char bufLastRom[1024] = {};
+	char bufBios[1024] = {};
+	char bufNetRom[1024] = {};
+	char bufJoinHost[256] = {};
+	char bufRendezvousHost[256] = {};
+	char bufRoomCode[16] = {};
+	char bufRemoteRom[1024] = {};
+	char bufSlotRoms[mCORE_NETPLAY_MAX_PLAYERS][1024] = {};
+
+	// Active CLI args pointer (only valid on initial launch if supplied)
+	struct mArguments* initialArgs = nullptr;
+	bool initialLaunchConsumed = false;
+
+	// Controls UI & live input tracking
+	bool showControlsWindow = false;
+	bool wasUiPopupOpen = false;
+	rbgba::InputCaptureState inputCapture;
+	uint16_t lastAppliedKeys = 0;
+	bool hasAppliedKeys = false;
+	uint16_t touchKeys = 0;
+#ifndef _WIN32
+	FileBrowserState fileBrowser;
+#endif
+#ifdef __ANDROID__
+	FileTargetKind pendingAndroidTarget = TARGET_NONE;
+	int pendingAndroidSlot = 0;
+#endif
+};
+
+// Shared utility helpers (rbgba-ui.cpp / ui-config.cpp)
+std::string trimStr(const std::string& s);
+std::string basenameOf(const std::string& path);
+std::string dirnameOf(const std::string& path);
+void syncBuffersFromSettings(AppRuntime& app);
+void syncSettingsFromBuffers(AppRuntime& app);
+void setWindowFullscreen(AppRuntime& app, bool fs);
+void setErrorBanner(AppRuntime& app, const std::string& msg);
+void setInfoBanner(AppRuntime& app, const std::string& msg);
+
+// Unified configuration & migration (ui-config.cpp)
+void initBaseOpts(struct mCoreOptions* opts);
+void initAppConfig(AppRuntime& app);
+void deinitAppConfig(AppRuntime& app);
+void syncCoreConfigFromSettings(AppRuntime& app);
+void saveAppConfig(AppRuntime& app);
+void addRecentRom(UiSettings& cfg, const std::string& romPath);
+bool applyAppConfigToCore(AppRuntime& app, struct mCore* core, struct mArguments* cliArgs, bool isNetplay);
+void reloadActiveCoreConfig(AppRuntime& app);
+
+// Emulation & netplay session management (ui-session.cpp)
+void applyAudioVolume(AppRuntime& app);
+void ensureVideoBuffers(AppRuntime& app, unsigned w, unsigned h);
+void uploadGameFrame(AppRuntime& app);
+void syncPlayerJoystick(AppRuntime& app);
+void applyLiveKeysToSession(AppRuntime& app, uint16_t keys);
+void stopSession(AppRuntime& app, bool fromCoreExit);
+bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struct mArguments* cliArgs);
+bool startNetplay(AppRuntime& app, const NetplayLaunchParams& params);
+void finishNetplayHandshake(AppRuntime& app);
+void handleCliAutoLaunch(AppRuntime& app, struct mArguments* args, struct mGraphicsOpts* gfx);
+
+// File pickers & On-Screen Keyboard (ui-dialogs.cpp)
+void applyPickedFile(AppRuntime& app, FileTargetKind target, int slotIdx, const std::string& picked);
+void requestFilePick(AppRuntime& app, FileDialogKind kind, FileTargetKind target, int slotIdx, const std::string& initialDir);
+#ifndef _WIN32
+void renderFileBrowserModal(AppRuntime& app);
+#endif
+#ifdef __ANDROID__
+void pollAndroidFilePick(AppRuntime& app);
+#endif
+bool oskButton(const char* id, char* buf, size_t cap, OskMode mode, size_t maxLen);
+void textFieldWithKeys(const char* label, const char* id, char* buf, size_t cap, OskMode mode, size_t maxLen, int inputTextFlags = 0);
+void intFieldWithKeys(const char* label, const char* id, int* value, int lo, int hi);
+
+// Main menu bar (ui-menubar.cpp)
+void renderMainMenuBar(AppRuntime& app);
+
+// Launcher & netplay lobby (ui-launcher.cpp)
+void renderLauncher(AppRuntime& app);
+void renderLobbyModal(AppRuntime& app);
+
+// Controls configuration & capture (ui-controls.cpp)
+void advanceOrFinishCapture(AppRuntime& app, const rbgba::InputBinding& bound);
+void renderControlsWindow(AppRuntime& app);
+
+// In-game viewport, HUD & touch overlay (ui-gameview.cpp)
+void renderGameView(AppRuntime& app);
+
+} // namespace ui
+} // namespace rbgba
+
+#endif
