@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shobjidl.h>
+#include <SDL_syswm.h>
 #ifdef min
 #undef min
 #endif
@@ -413,8 +414,19 @@ static const wchar_t* winDefExtForKind(FileDialogKind kind) {
 	}
 }
 
+static HWND winOwnerHwnd(SDL_Window* window) {
+	if (!window) {
+		return nullptr;
+	}
+	SDL_SysWMinfo wmInfo;
+	SDL_VERSION(&wmInfo.version);
+	if (SDL_GetWindowWMInfo(window, &wmInfo) && wmInfo.subsystem == SDL_SYSWM_WINDOWS) {
+		return wmInfo.info.win.window;
+	}
+	return nullptr;
+}
+
 static bool openFileDialog(SDL_Window* window, FileDialogKind kind, const std::string& initialDir, const std::string& title, std::string& outPath) {
-	(void) window;
 	wchar_t fileBuf[4096] = {0};
 	std::wstring initDirW = utf8ToWide(initialDir);
 	std::wstring titleW = utf8ToWide(title.empty() ? defaultDialogTitle(kind, DIALOG_MODE_OPEN) : title);
@@ -422,6 +434,7 @@ static bool openFileDialog(SDL_Window* window, FileDialogKind kind, const std::s
 	OPENFILENAMEW ofn;
 	ZeroMemory(&ofn, sizeof(ofn));
 	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = winOwnerHwnd(window);
 	ofn.lpstrFile = fileBuf;
 	ofn.nMaxFile = (DWORD) (sizeof(fileBuf) / sizeof(fileBuf[0]));
 	ofn.nFilterIndex = 1;
@@ -443,7 +456,7 @@ static bool openFileDialog(SDL_Window* window, FileDialogKind kind, const std::s
 }
 
 static bool saveFileDialog(SDL_Window* window, FileDialogKind kind, const std::string& initialDir, const std::string& defaultName, const std::string& title, std::string& outPath) {
-	(void) window;
+	HWND owner = winOwnerHwnd(window);
 	wchar_t fileBuf[4096] = {0};
 	std::wstring defNameW = utf8ToWide(defaultName);
 	if (!defNameW.empty()) {
@@ -455,6 +468,7 @@ static bool saveFileDialog(SDL_Window* window, FileDialogKind kind, const std::s
 	OPENFILENAMEW ofn;
 	ZeroMemory(&ofn, sizeof(ofn));
 	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = owner;
 	ofn.lpstrFile = fileBuf;
 	ofn.nMaxFile = (DWORD) (sizeof(fileBuf) / sizeof(fileBuf[0]));
 	ofn.nFilterIndex = 1;
@@ -482,7 +496,7 @@ static bool saveFileDialog(SDL_Window* window, FileDialogKind kind, const std::s
 			DWORD attrs = GetFileAttributesW(finalW.c_str());
 			if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
 				std::wstring prompt = finalW + L" already exists.\nDo you want to replace it?";
-				if (MessageBoxW(nullptr, prompt.c_str(), titleW.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+				if (MessageBoxW(owner, prompt.c_str(), titleW.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
 					size_t maxChars = sizeof(fileBuf) / sizeof(fileBuf[0]);
 					if (finalW.size() < maxChars) {
 						wcsncpy(fileBuf, finalW.c_str(), maxChars - 1);
@@ -499,7 +513,6 @@ static bool saveFileDialog(SDL_Window* window, FileDialogKind kind, const std::s
 }
 
 static bool selectFolderDialog(SDL_Window* window, const std::string& initialDir, const std::string& title, std::string& outPath) {
-	(void) window;
 	HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 	if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE) {
 		return false;
@@ -524,7 +537,7 @@ static bool selectFolderDialog(SDL_Window* window, const std::string& initialDir
 				initItem->Release();
 			}
 		}
-		if (SUCCEEDED(dlg->Show(nullptr))) {
+		if (SUCCEEDED(dlg->Show(winOwnerHwnd(window)))) {
 			IShellItem* result = nullptr;
 			if (SUCCEEDED(dlg->GetResult(&result)) && result) {
 				PWSTR pszPath = nullptr;
