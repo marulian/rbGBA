@@ -92,7 +92,7 @@ Launching `rbGBA` directly (no terminal required) opens the built-in Dear ImGui 
 
 - **Single Player tab**: Native file picker and drag-and-drop ROM loading, up to 10 recent ROMs (double-click to play), Run-Ahead slider (`0–6` frames), and optional external BIOS selection.
 - **Netplay (2–4P GBA) tab**: Host or Join mode, UDP port and host IP/address, `2–4` player count, input delay (`0–6`), max rollback (`1–12`), Netplay Run-Ahead (`0–6`, `2×N`-core shadow thread), paired/mixed per-slot ROMs, and a live **Netplay Lobby** modal showing connected players with a **Cancel** button.
-- **Settings & In-Game Menu / HUD**: Display options (aspect ratio lock, integer scaling, bilinear filter, fullscreen via `Alt+Enter`), audio volume and mute, live HUD overlay (`F3` — shows FPS/Run-Ahead in single-player or slot/frame/rollbacks/sync status in netplay), fullscreen menu bar toggle (`F1`), and persistent settings saved to `rbgba-ui.ini` in the config directory.
+- **Settings & In-Game Menu / HUD**: Display options (aspect ratio lock, integer scaling, bilinear filter, fullscreen via `Alt+Enter`), audio volume and mute, live HUD overlay (`F3` — shows FPS/Run-Ahead in single-player or slot/frame/rollbacks/sync status in netplay), fullscreen menu bar toggle (`F1`), and persistent settings saved to `config.ini` in the config directory (automatically migrated from legacy `rbgba-ui.ini` if present).
 
 All CLI flags (`rbGBA --help`, `--netplay-host`, `--netplay-join`, `--run-ahead`, etc.) continue to work and auto-launch directly inside the `rbGBA` window.
 
