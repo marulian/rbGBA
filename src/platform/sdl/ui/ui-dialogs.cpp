@@ -385,13 +385,16 @@ static const wchar_t* winFilterForKind(FileDialogKind kind) {
 }
 
 static const wchar_t* winDefExtForKind(FileDialogKind kind) {
+	// Win32 OPENFILENAMEW::lpstrDefExt silently truncates extensions longer than
+	// 3 characters ("state" -> ".sta", "cheats" -> ".che"). Only pass <= 3-char
+	// defaults here; ensureFileExtension() appends longer defaults after return.
 	switch (kind) {
 	case DIALOG_GBA_ROMS: return L"gba";
 	case DIALOG_BIOS: return L"bin";
-	case DIALOG_SAVESTATE: return L"state";
-	case DIALOG_CHEATS: return L"cheats";
 	case DIALOG_SAVEGAME: return L"sav";
 	case DIALOG_PNG: return L"png";
+	case DIALOG_SAVESTATE:
+	case DIALOG_CHEATS:
 	default: return nullptr;
 	}
 }
@@ -449,14 +452,36 @@ static bool saveFileDialog(SDL_Window* window, FileDialogKind kind, const std::s
 	ofn.lpstrTitle = titleW.c_str();
 	ofn.lpstrDefExt = winDefExtForKind(kind);
 
-	if (GetSaveFileNameW(&ofn)) {
-		std::string utf8 = wideToUtf8(fileBuf);
-		if (!utf8.empty()) {
-			outPath = ensureFileExtension(utf8, kind);
-			return true;
+	for (;;) {
+		if (!GetSaveFileNameW(&ofn)) {
+			return false;
 		}
+		std::string utf8 = wideToUtf8(fileBuf);
+		if (utf8.empty()) {
+			return false;
+		}
+		std::string finalPath = ensureFileExtension(utf8, kind);
+		if (finalPath != utf8) {
+			// lpstrDefExt was null for >3-char extensions, so OFN_OVERWRITEPROMPT
+			// did not check finalPath. Prompt here if that resolved path exists.
+			std::wstring finalW = utf8ToWide(finalPath);
+			DWORD attrs = GetFileAttributesW(finalW.c_str());
+			if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+				std::wstring prompt = finalW + L" already exists.\nDo you want to replace it?";
+				if (MessageBoxW(nullptr, prompt.c_str(), titleW.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+					size_t maxChars = sizeof(fileBuf) / sizeof(fileBuf[0]);
+					if (finalW.size() < maxChars) {
+						wcsncpy(fileBuf, finalW.c_str(), maxChars - 1);
+						fileBuf[maxChars - 1] = L'\0';
+					}
+					ofn.lpstrInitialDir = nullptr;
+					continue;
+				}
+			}
+		}
+		outPath = finalPath;
+		return true;
 	}
-	return false;
 }
 
 static bool selectFolderDialog(SDL_Window* window, const std::string& initialDir, const std::string& title, std::string& outPath) {
