@@ -80,7 +80,10 @@ void initBaseOpts(struct mCoreOptions* opts) {
 	opts->logLevel = mLOG_WARN | mLOG_ERROR | mLOG_FATAL;
 	opts->lockAspectRatio = true;
 	opts->lockIntegerScaling = false;
+	opts->interframeBlending = false;
 	opts->resampleVideo = false;
+	opts->frameskip = 0;
+	opts->fpsTarget = 60.0f;
 	opts->fullscreen = 0;
 }
 
@@ -150,7 +153,7 @@ static bool loadLegacyUiIni(UiSettings& cfg) {
 		else if (k == "biosPath") cfg.biosPath = v;
 		else if (k == "useBios") cfg.useBios = (atoi(v.c_str()) != 0);
 		else if (k == "runAheadFrames") cfg.runAheadFrames = std::max(0, std::min(mCORE_RUNAHEAD_MAX_FRAMES, atoi(v.c_str())));
-		else if (k == "windowScale") cfg.windowScale = std::max(1, std::min(6, atoi(v.c_str())));
+		else if (k == "windowScale") cfg.windowScale = std::max(1, std::min(8, atoi(v.c_str())));
 		else if (k == "fullscreen") cfg.fullscreen = (atoi(v.c_str()) != 0);
 		else if (k == "lockAspectRatio") cfg.lockAspectRatio = (atoi(v.c_str()) != 0);
 		else if (k == "integerScaling") cfg.integerScaling = (atoi(v.c_str()) != 0);
@@ -258,8 +261,27 @@ static void loadSettingsFromCoreConfig(const struct mCoreConfig* cfg, UiSettings
 	if (mCoreConfigGetBoolValue(cfg, "lockIntegerScaling", &bVal)) {
 		s.integerScaling = bVal;
 	}
+	if (mCoreConfigGetBoolValue(cfg, "interframeBlending", &bVal)) {
+		s.interframeBlending = bVal;
+	}
 	if (mCoreConfigGetBoolValue(cfg, "resampleVideo", &bVal)) {
 		s.linearFilter = bVal;
+	}
+	if (mCoreConfigGetIntValue(cfg, "frameskip", &iVal)) {
+		s.frameskip = std::max(0, std::min(10, iVal));
+	}
+	float fVal = 0.0f;
+	if (mCoreConfigGetFloatValue(cfg, "fpsTarget", &fVal) && fVal > 0.0f) {
+		s.fpsTarget = std::max(15.0f, std::min(240.0f, fVal));
+	}
+	if (mCoreConfigGetBoolValue(cfg, "audioSync", &bVal)) {
+		s.audioSync = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "videoSync", &bVal)) {
+		s.videoSync = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "lockFrameSize", &bVal)) {
+		s.lockFrameSize = bVal;
 	}
 	if (mCoreConfigGetIntValue(cfg, "volume", &iVal)) {
 		int pct = (iVal * 100 + 128) / 256;
@@ -268,7 +290,19 @@ static void loadSettingsFromCoreConfig(const struct mCoreConfig* cfg, UiSettings
 	if (mCoreConfigGetBoolValue(cfg, "mute", &bVal)) {
 		s.muted = bVal;
 	}
-	float fVal = 0.0f;
+	if (mCoreConfigGetBoolValue(cfg, "fastForwardMute", &bVal)) {
+		s.fastForwardMute = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "muteOnFocusLost", &bVal)) {
+		s.muteOnFocusLost = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "muteOnMinimize", &bVal)) {
+		s.muteOnMinimize = bVal;
+	}
+	const char* ssPath = mCoreConfigGetValue(cfg, "screenshotPath");
+	if (ssPath) {
+		s.screenshotPath = ssPath;
+	}
 	if (mCoreConfigGetFloatValue(cfg, "fastForwardRatio", &fVal)) {
 		if (fVal <= 0.0f) {
 			s.fastForwardRatio = -1.0f;
@@ -294,7 +328,7 @@ static void loadSettingsFromCoreConfig(const struct mCoreConfig* cfg, UiSettings
 	// [rbgba.ui]
 	s.lastRom = getSectionStr(tbl, "rbgba.ui", "lastRom", s.lastRom);
 	s.lastRomDir = getSectionStr(tbl, "rbgba.ui", "lastRomDir", s.lastRomDir);
-	s.windowScale = std::max(1, std::min(6, getSectionInt(tbl, "rbgba.ui", "windowScale", s.windowScale)));
+	s.windowScale = std::max(1, std::min(8, getSectionInt(tbl, "rbgba.ui", "windowScale", s.windowScale)));
 	s.showHud = getSectionBool(tbl, "rbgba.ui", "showHud", s.showHud);
 	s.showTouchControls = getSectionBool(tbl, "rbgba.ui", "showTouchControls", s.showTouchControls);
 	s.autoHideTouchWithGamepad = getSectionBool(tbl, "rbgba.ui", "autoHideTouchWithGamepad", s.autoHideTouchWithGamepad);
@@ -379,10 +413,24 @@ void syncCoreConfigFromSettings(AppRuntime& app) {
 	mCoreConfigSetIntValue(cfg, "fullscreen", s.fullscreen ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "lockAspectRatio", s.lockAspectRatio ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "lockIntegerScaling", s.integerScaling ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "lockFrameSize", s.lockFrameSize ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "interframeBlending", s.interframeBlending ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "resampleVideo", s.linearFilter ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "frameskip", s.frameskip);
+	mCoreConfigSetFloatValue(cfg, "fpsTarget", s.fpsTarget);
+	mCoreConfigSetIntValue(cfg, "audioSync", s.audioSync ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "videoSync", s.videoSync ? 1 : 0);
 	int vol = std::max(0, std::min(0x100, (s.volume * 0x100 + 50) / 100));
 	mCoreConfigSetIntValue(cfg, "volume", vol);
 	mCoreConfigSetIntValue(cfg, "mute", s.muted ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "fastForwardMute", s.fastForwardMute ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "muteOnFocusLost", s.muteOnFocusLost ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "muteOnMinimize", s.muteOnMinimize ? 1 : 0);
+	if (!s.screenshotPath.empty()) {
+		mCoreConfigSetValue(cfg, "screenshotPath", s.screenshotPath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "screenshotPath");
+	}
 	mCoreConfigSetFloatValue(cfg, "fastForwardRatio", s.fastForwardRatio);
 	mCoreConfigSetIntValue(cfg, "rewindEnable", s.rewindEnable ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "rewindBufferCapacity", s.rewindBufferCapacity);
@@ -590,6 +638,7 @@ bool applyNetplayConfigSnapshotToCore(const NetplayLaunchParams& npParams, struc
 	mCoreConfigSetOverrideIntValue(&core->config, "allowOpposingDirections", 0);
 	mCoreConfigSetOverrideIntValue(&core->config, "vbaBugCompat", 1);
 	mCoreConfigSetOverrideIntValue(&core->config, "frameskip", 0);
+	mCoreConfigSetOverrideFloatValue(&core->config, "fpsTarget", 60.0f);
 	mCoreConfigSetOverrideValue(&core->config, "idleOptimization", "ignore");
 
 	mCoreLoadForeignConfig(core, &core->config);

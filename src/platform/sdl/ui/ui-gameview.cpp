@@ -34,11 +34,16 @@ static void renderTouchControlsOverlay(AppRuntime& app) {
 	ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.38f, 0.58f, 0.88f, 0.90f));
 
 	// Top-left Menu toggle button (for fullscreen/touch devices without F1)
-	if (app.fullscreen) {
+	if (app.fullscreen || app.hideMenuBar) {
 		ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 12.0f, vp->WorkPos.y + 12.0f), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
 		if (ImGui::Begin("TouchMenuBtn", nullptr, ovFlags)) {
-			if (ImGui::Button(app.showMenuInFullscreen ? "Hide Menu" : "Menu")) {
-				app.showMenuInFullscreen = !app.showMenuInFullscreen;
+			bool menuShown = app.fullscreen ? app.showMenuInFullscreen : !app.hideMenuBar;
+			if (ImGui::Button(menuShown ? "Hide Menu" : "Menu")) {
+				if (app.fullscreen) {
+					app.showMenuInFullscreen = !app.showMenuInFullscreen;
+				} else {
+					app.hideMenuBar = false;
+				}
 			}
 		}
 		ImGui::End();
@@ -116,16 +121,22 @@ void renderGameView(AppRuntime& app) {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, app.settings.linearFilter ? GL_LINEAR : GL_NEAREST);
 
 		ImVec2 avail = ImGui::GetContentRegionAvail();
-		float drawW = avail.x;
-		float drawH = avail.y;
+		float maxW = avail.x;
+		float maxH = avail.y;
+		if (app.settings.lockFrameSize && app.settings.windowScale > 0) {
+			maxW = std::min(avail.x, (float) (app.texW * app.settings.windowScale));
+			maxH = std::min(avail.y, (float) (app.texH * app.settings.windowScale));
+		}
+		float drawW = maxW;
+		float drawH = maxH;
 		if (app.settings.integerScaling) {
-			int scaleX = std::max(1, (int) (avail.x / (float) app.texW));
-			int scaleY = std::max(1, (int) (avail.y / (float) app.texH));
+			int scaleX = std::max(1, (int) (maxW / (float) app.texW));
+			int scaleY = std::max(1, (int) (maxH / (float) app.texH));
 			int scale = std::min(scaleX, scaleY);
 			drawW = (float) (app.texW * scale);
 			drawH = (float) (app.texH * scale);
 		} else if (app.settings.lockAspectRatio) {
-			float scale = std::min(avail.x / (float) app.texW, avail.y / (float) app.texH);
+			float scale = std::min(maxW / (float) app.texW, maxH / (float) app.texH);
 			drawW = (float) app.texW * scale;
 			drawH = (float) app.texH * scale;
 		}
@@ -191,6 +202,10 @@ void renderGameView(AppRuntime& app) {
 					ImGui::SameLine();
 					ImGui::TextColored(ImVec4(0.55f, 0.95f, 0.55f, 1.0f), "| AF");
 				}
+			}
+			if (isEffectivelyMuted(app)) {
+				ImGui::SameLine();
+				ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "| MUTE");
 			}
 		}
 		ImGui::End();

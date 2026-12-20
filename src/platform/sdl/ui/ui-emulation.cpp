@@ -57,6 +57,8 @@ bool loadAlternateSaveFile(AppRuntime& app, const std::string& path, bool tempor
 	}
 	app.activeSavePath = path;
 	mCoreThreadRunAheadMarkDirty(&app.thread);
+	app.hasPrevUploadFrame = false;
+	clearVideoLayerPlacementOffsets(app);
 	mCoreThreadContinue(&app.thread);
 
 	mCoreThreadReset(&app.thread);
@@ -153,6 +155,8 @@ bool loadPatchFile(AppRuntime& app, const std::string& path) {
 	if (ok) {
 		app.romPatched = true;
 		mCoreThreadRunAheadMarkDirty(&app.thread);
+		app.hasPrevUploadFrame = false;
+		clearVideoLayerPlacementOffsets(app);
 	}
 	mCoreThreadContinue(&app.thread);
 
@@ -300,6 +304,7 @@ bool replaceRomFile(AppRuntime& app, const std::string& path) {
 	app.activeRomName = basenameOf(path);
 	app.isBiosSession = false;
 	app.romPatched = false;
+	app.hasPrevUploadFrame = false;
 	std::string title = "rbGBA - " + app.activeRomName;
 	SDL_SetWindowTitle(app.window, title.c_str());
 	addRecentRom(app.settings, path);
@@ -335,6 +340,7 @@ void yankGamePak(AppRuntime& app) {
 		break;
 	}
 	mCoreThreadRunAheadMarkDirty(&app.thread);
+	app.hasPrevUploadFrame = false;
 	mCoreThreadContinue(&app.thread);
 	showOsdToast(app, "Game Pak yanked");
 }
@@ -509,6 +515,7 @@ void applyFastForwardState(AppRuntime& app, bool flushAudio) {
 	struct mCoreSync* sync = &app.thread.impl->sync;
 	float baseFps = (app.baseFpsTarget > 0.0f) ? app.baseFpsTarget : 60.0f;
 
+	mCoreSyncLockAudio(sync);
 	if (active) {
 		if (app.settings.fastForwardRatio > 0.0f) {
 			sync->fpsTarget = baseFps * app.settings.fastForwardRatio;
@@ -517,20 +524,19 @@ void applyFastForwardState(AppRuntime& app, bool flushAudio) {
 			sync->fpsTarget = baseFps;
 			sync->audioWait = false;
 		}
-		sync->videoFrameWait = false;
 	} else {
 		sync->fpsTarget = baseFps;
 		sync->audioWait = app.core->opts.audioSync;
-		sync->videoFrameWait = app.core->opts.videoSync;
 		if (flushAudio) {
-			mCoreSyncLockAudio(sync);
 			struct mAudioBuffer* audioBuf = app.core->getAudioBuffer(app.core);
 			if (audioBuf) {
 				mAudioBufferClear(audioBuf);
 			}
-			mCoreSyncUnlockAudio(sync);
 		}
 	}
+	mCoreSyncConsumeAudio(sync);
+	mCoreSyncSetVideoSync(sync, active ? false : app.core->opts.videoSync);
+	applyAudioVolume(app);
 }
 
 void setFastForwardHeld(AppRuntime& app, bool held) {
@@ -631,6 +637,7 @@ bool rewindStepBack(AppRuntime& app, int states) {
 	if (ok) {
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
+		app.hasPrevUploadFrame = false;
 		if (wasPaused) {
 			app.core->opts.rewindEnable = false;
 			app.thread.frameCallback = pauseAfterRewindStepCb;

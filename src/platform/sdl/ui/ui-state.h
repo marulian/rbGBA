@@ -38,6 +38,9 @@
 namespace rbgba {
 namespace ui {
 
+static const int kMaxAvChannels = 16;
+static const float kNativeGbaFps = 16777216.0f / 280896.0f;
+
 enum SessionState {
 	SESSION_IDLE = 0,
 	SESSION_NETPLAY_CONNECTING = 1,
@@ -91,13 +94,23 @@ struct UiSettings {
 	std::vector<std::string> recentRoms;
 	int runAheadFrames = 0;
 	int windowScale = 3;
+	bool lockFrameSize = false;
 	bool fullscreen = false;
 	bool lockAspectRatio = true;
 	bool integerScaling = false;
+	bool interframeBlending = false;
 	bool linearFilter = false;
+	int frameskip = 0;
+	float fpsTarget = 60.0f;
+	bool audioSync = true;
+	bool videoSync = false;
 	bool showHud = true;
 	int volume = 100;
 	bool muted = false;
+	bool fastForwardMute = false;
+	bool muteOnFocusLost = false;
+	bool muteOnMinimize = false;
+	std::string screenshotPath;
 	float fastForwardRatio = -1.0f; // -1.0f = Unbounded, else 2.0f..10.0f
 	bool rewindEnable = true;
 	int rewindBufferCapacity = 600;
@@ -240,7 +253,11 @@ struct AppRuntime {
 	SessionState state = SESSION_IDLE;
 	bool running = true;
 	bool fullscreen = false;
+	bool isKmsOrHandheld = false;
 	bool showMenuInFullscreen = false;
+	bool hideMenuBar = false;
+	bool windowFocused = true;
+	bool windowMinimized = false;
 
 	struct mStandardLogger logger = {};
 	struct mSDLEvents events = {};
@@ -256,6 +273,8 @@ struct AppRuntime {
 	mColor* outputBuffer = nullptr;
 	size_t outputBufferStride = 0;
 	uint32_t* uploadBuffer = nullptr;
+	uint32_t* prevUploadBuffer = nullptr;
+	bool hasPrevUploadFrame = false;
 	unsigned gameW = 0;
 	unsigned gameH = 0;
 
@@ -335,6 +354,22 @@ struct AppRuntime {
 	FileDialogMode pendingAndroidMode = DIALOG_MODE_OPEN;
 	FilePickCallback pendingAndroidCallback;
 #endif
+
+	// Audio / Video layer toggles & placement
+	bool videoLayerEnabled[kMaxAvChannels];
+	bool audioChannelEnabled[kMaxAvChannels];
+	bool showLayerPlacementWindow = false;
+	int layerGlobalOffsetX = 0;
+	int layerGlobalOffsetY = 0;
+	int layerOffsetX[kMaxAvChannels] = {};
+	int layerOffsetY[kMaxAvChannels] = {};
+
+	AppRuntime() {
+		for (int i = 0; i < kMaxAvChannels; ++i) {
+			videoLayerEnabled[i] = true;
+			audioChannelEnabled[i] = true;
+		}
+	}
 };
 
 // Shared utility helpers (rbgba-ui.cpp / ui-config.cpp)
@@ -360,6 +395,7 @@ bool applyNetplayConfigSnapshotToCore(const NetplayLaunchParams& npParams, struc
 void reloadActiveCoreConfig(AppRuntime& app);
 
 // Emulation & netplay session management (ui-session.cpp)
+bool isEffectivelyMuted(const AppRuntime& app);
 void applyAudioVolume(AppRuntime& app);
 void ensureVideoBuffers(AppRuntime& app, unsigned w, unsigned h);
 void uploadGameFrame(AppRuntime& app);
@@ -416,6 +452,26 @@ void tickAutofireFrame(AppRuntime& app);
 void clearAllAutofire(AppRuntime& app);
 bool hasAnyAutofireEnabled(const AppRuntime& app);
 void renderAutofireWindow(AppRuntime& app);
+
+// Audio, video, layers & screenshot controls (ui-av.cpp)
+uint32_t blendRgbaPixel(uint32_t cur, uint32_t prev);
+void clearVideoLayerPlacementOffsets(AppRuntime& app);
+void resetAvChannelStates(AppRuntime& app);
+void applyFrameSize(AppRuntime& app, int scale);
+void setFrameskip(AppRuntime& app, int skip);
+void setFpsTarget(AppRuntime& app, float fps);
+void setAudioSync(AppRuntime& app, bool enabled);
+void setVideoSync(AppRuntime& app, bool enabled);
+bool takeScreenshotAuto(AppRuntime& app);
+bool takeScreenshotToFile(AppRuntime& app, const std::string& path);
+bool setScreenshotDirectory(AppRuntime& app, const std::string& dirPath);
+void setVideoLayerEnabled(AppRuntime& app, size_t layerIdx, bool enabled);
+void resetAllVideoLayers(AppRuntime& app);
+void setAudioChannelEnabled(AppRuntime& app, size_t chIdx, bool enabled);
+void resetAllAudioChannels(AppRuntime& app);
+void applyVideoLayerPlacement(AppRuntime& app, int layerIdx);
+void resetVideoLayerPlacement(AppRuntime& app);
+void renderLayerPlacementWindow(AppRuntime& app);
 
 // File pickers & On-Screen Keyboard (ui-dialogs.cpp)
 std::string ensureFileExtension(const std::string& path, FileDialogKind kind);
