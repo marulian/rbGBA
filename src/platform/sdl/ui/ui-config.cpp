@@ -9,7 +9,9 @@
 #ifdef M_CORE_GB
 #include <mgba/internal/gb/gb.h>
 #include <mgba/internal/gb/io.h>
+#include <mgba/internal/gb/overrides.h>
 #include <mgba/internal/gb/video.h>
+#include <mgba-util/crc32.h>
 #endif
 #include <mgba-util/configuration.h>
 #include <mgba-util/vfs.h>
@@ -919,11 +921,38 @@ static void reloadSingleCoreFromAppConfig(AppRuntime& app, struct mCore* target,
 			if (target->reloadConfigOption) {
 				target->reloadConfigOption(target, "gb.pal", &target->config);
 			}
-		} else {
+		} else if (app.gbPalResetPending) {
 			struct GB* gb = (struct GB*) target->board;
 			if (gb) {
+				uint32_t pal[12];
+				for (int p = 0; p < 12; ++p) {
+					pal[p] = app.settings.gbPal[p];
+				}
+				if (gb->memory.rom && gb->memory.romSize >= 0x100 + sizeof(struct GBCartridge)) {
+					struct GBCartridgeOverride ov;
+					memset(&ov, 0, sizeof(ov));
+					ov.headerCrc32 = doCrc32(&gb->memory.rom[0x100], sizeof(struct GBCartridge));
+					ov.model = GB_MODEL_AUTODETECT;
+					ov.mbc = GB_MBC_AUTODETECT;
+					GBOverrideFind(mCoreConfigGetOverridesConst(&target->config), &ov);
+					bool hasOvPal = false;
+					for (int p = 0; p < 12; ++p) {
+						if (ov.gbColors[p] & 0xFF000000u) {
+							hasOvPal = true;
+							break;
+						}
+					}
+					if (!hasOvPal && app.settings.gbColors != GB_COLORS_NONE) {
+						GBOverrideColorFind(&ov, (enum GBColorLookup) app.settings.gbColors);
+					}
+					for (int p = 0; p < 12; ++p) {
+						if (ov.gbColors[p] & 0xFF000000u) {
+							pal[p] = ov.gbColors[p];
+						}
+					}
+				}
 				for (unsigned p = 0; p < 12; ++p) {
-					GBVideoSetPalette(&gb->video, p, app.settings.gbPal[p]);
+					GBVideoSetPalette(&gb->video, p, pal[p]);
 				}
 				if (gb->model < GB_MODEL_SGB) {
 					GBVideoWritePalette(&gb->video, GB_REG_BGP, gb->memory.io[GB_REG_BGP]);
@@ -976,6 +1005,7 @@ void reloadActiveCoreConfig(AppRuntime& app) {
 		app.baseFpsTarget = app.settings.fpsTarget;
 		applyFastForwardState(app, false);
 	}
+	app.gbPalResetPending = false;
 }
 
 } // namespace ui

@@ -617,6 +617,10 @@ void renderCheatsWindow(AppRuntime& app) {
 		ImGui::EndChild();
 	}
 	ImGui::End();
+	if (!app.showCheatsWindow && app.gamesharkWidgetHeld) {
+		app.gamesharkWidgetHeld = false;
+		setGamesharkButton(app, false);
+	}
 }
 
 void openGameOverridesWindow(AppRuntime& app) {
@@ -746,7 +750,15 @@ static void applyAndSaveOverride(AppRuntime& app, bool resetCore) {
 			if (ed.hwRumble) ov.hardware |= HW_RUMBLE;
 			if (ed.hwGbPlayer) ov.hardware |= HW_GB_PLAYER_DETECTION;
 		}
-		ov.vbaBugCompat = (ed.vbaBugCompatMode == 0) ? app.settings.vbaBugCompat : (ed.vbaBugCompatMode == 1);
+		if (ed.vbaBugCompatMode == 0) {
+			struct GBACartridgeOverride builtIn;
+			memset(&builtIn, 0, sizeof(builtIn));
+			memcpy(builtIn.id, ed.gbaId, 4);
+			GBAOverrideFind(nullptr, &builtIn);
+			ov.vbaBugCompat = builtIn.vbaBugCompat;
+		} else {
+			ov.vbaBugCompat = (ed.vbaBugCompatMode == 1);
+		}
 		ov.idleLoop = GBA_IDLE_LOOP_NONE;
 		if (ed.idleLoopBuf[0]) {
 			char* end = nullptr;
@@ -1007,7 +1019,6 @@ void renderGameOverridesWindow(AppRuntime& app) {
 						defOv.hardware = HW_NO_OVERRIDE;
 						defOv.idleLoop = GBA_IDLE_LOOP_NONE;
 						GBAOverrideFind(nullptr, &defOv);
-						defOv.vbaBugCompat = app.settings.vbaBugCompat;
 						mCoreThreadInterrupt(&app.thread);
 						ConfigurationDeleteSection(mCoreConfigGetOverrides(&app.core->config), section);
 						app.core->setOverride(app.core, &defOv);

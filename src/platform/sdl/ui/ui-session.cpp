@@ -279,6 +279,7 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	app.cheatSetNameBuf[0] = '\0';
 	app.cheatRenameBuf[0] = '\0';
 	app.cheatCodeBuf[0] = '\0';
+	app.gbPalResetPending = false;
 	app.isNetplay = false;
 	app.state = SESSION_IDLE;
 	app.activeRomName.clear();

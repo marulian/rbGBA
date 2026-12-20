@@ -60,6 +60,7 @@ static void applySettingsWindowBuffers(AppRuntime& app) {
 void openSettingsWindow(AppRuntime& app) {
 	syncBuffersFromSettings(app);
 	syncSettingsWindowBuffers(app);
+	app.gbPalResetPending = false;
 	app.showSettingsWindow = true;
 }
 
@@ -318,6 +319,7 @@ void renderSettingsWindow(AppRuntime& app) {
 								app.settings.gbPal[c] = presets[i].colors[c] | 0xFF000000u;
 							}
 							app.settings.gbPalCustom = true;
+							app.gbPalResetPending = false;
 						}
 					}
 					ImGui::EndCombo();
@@ -338,6 +340,7 @@ void renderSettingsWindow(AppRuntime& app) {
 							uint32_t b = (uint32_t) (rgb[2] * 255.0f + 0.5f) & 0xFFu;
 							app.settings.gbPal[idx] = 0xFF000000u | (r << 16) | (g << 8) | b;
 							app.settings.gbPalCustom = true;
+							app.gbPalResetPending = false;
 						}
 						ImGui::PopID();
 					}
@@ -348,6 +351,7 @@ void renderSettingsWindow(AppRuntime& app) {
 						app.settings.gbPal[c] = kDef[c % 4];
 					}
 					app.settings.gbPalCustom = false;
+					app.gbPalResetPending = true;
 				}
 				ImGui::EndTabItem();
 			}

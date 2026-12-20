@@ -486,6 +486,7 @@ struct AppRuntime {
 	bool logAutoScroll = true;
 	int logCategoryFilter = -1;
 	char logSearchBuf[128] = {};
+	bool gbPalResetPending = false;
 
 	AppRuntime() {
 		for (int i = 0; i < kMaxAvChannels; ++i) {
