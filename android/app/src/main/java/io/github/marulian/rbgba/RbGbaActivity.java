@@ -2,8 +2,11 @@ package io.github.marulian.rbgba;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.res.AssetManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.DocumentsContract;
@@ -14,8 +17,10 @@ import org.libsdl.app.SDLActivity;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -40,7 +45,69 @@ public class RbGbaActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        extractBundledShaders();
         super.onCreate(savedInstanceState);
+    }
+
+    private void extractBundledShaders() {
+        try {
+            File targetDir = new File(getFilesDir(), "shaders");
+            File stampFile = new File(targetDir, ".rbgba-shaders-version");
+            String versionStamp = "dev";
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                @SuppressWarnings("deprecation")
+                long versionCode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                        ? pi.getLongVersionCode()
+                        : (long) pi.versionCode;
+                versionStamp = pi.versionName + ":" + versionCode;
+            } catch (Exception ignored) {
+            }
+            if (targetDir.exists() && stampFile.exists()) {
+                try (FileInputStream fis = new FileInputStream(stampFile)) {
+                    byte[] data = new byte[128];
+                    int n = fis.read(data);
+                    if (n > 0 && versionStamp.equals(new String(data, 0, n, StandardCharsets.UTF_8))) {
+                        return;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            copyAssetTree(getAssets(), "shaders", targetDir);
+            if (!targetDir.exists()) {
+                targetDir.mkdirs();
+            }
+            try (FileOutputStream fos = new FileOutputStream(stampFile)) {
+                fos.write(versionStamp.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) {
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void copyAssetTree(AssetManager assets, String assetPath, File dst) throws IOException {
+        String[] children = assets.list(assetPath);
+        if (children != null && children.length > 0) {
+            if (!dst.exists() && !dst.mkdirs()) {
+                return;
+            }
+            for (String child : children) {
+                copyAssetTree(assets, assetPath + "/" + child, new File(dst, child));
+            }
+            return;
+        }
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs();
+        }
+        try (InputStream in = assets.open(assetPath);
+             OutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+        }
     }
 
     public void openDocumentPicker(final int kind) {
@@ -193,6 +260,7 @@ public class RbGbaActivity extends SDLActivity {
             case 6: return "saves";
             case 7: return "screenshots";
             case 9: return "saves";
+            case 10: return "shaders";
             default: return "roms";
         }
     }
@@ -207,6 +275,7 @@ public class RbGbaActivity extends SDLActivity {
             case 7: return "screenshot.png";
             case 8: return "file.bin";
             case 9: return "save.sps";
+            case 10: return "custom.shader";
             default: return "game.gba";
         }
     }

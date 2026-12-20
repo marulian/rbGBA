@@ -293,6 +293,9 @@ static void loadSettingsFromCoreConfig(const struct mCoreConfig* cfg, UiSettings
 	if (mCoreConfigGetBoolValue(cfg, "resampleVideo", &bVal)) {
 		s.linearFilter = bVal;
 	}
+	if ((strVal = mCoreConfigGetValue(cfg, "shader")) != nullptr) {
+		s.shaderPath = strVal;
+	}
 	if (mCoreConfigGetIntValue(cfg, "frameskip", &iVal)) {
 		s.frameskip = std::max(0, std::min(10, iVal));
 	}
@@ -559,6 +562,11 @@ void syncCoreConfigFromSettings(AppRuntime& app) {
 	mCoreConfigSetIntValue(cfg, "lockFrameSize", s.lockFrameSize ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "interframeBlending", s.interframeBlending ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "resampleVideo", s.linearFilter ? 1 : 0);
+	if (!s.shaderPath.empty()) {
+		mCoreConfigSetValue(cfg, "shader", s.shaderPath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "shader");
+	}
 	mCoreConfigSetIntValue(cfg, "frameskip", s.frameskip);
 	mCoreConfigSetFloatValue(cfg, "fpsTarget", s.fpsTarget);
 	mCoreConfigSetIntValue(cfg, "audioSync", s.audioSync ? 1 : 0);

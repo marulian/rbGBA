@@ -290,6 +290,7 @@ jobs:
           }
 
           Copy-Item 'README.md', 'LICENSE' "$stage/"
+          Copy-Item -Recurse 'res/shaders' "$stage/shaders"
           Copy-Item 'deps/SDL2-2.30.11/LICENSE.txt' "$stage/licenses/SDL2-LICENSE.txt"
           Copy-Item 'deps/epoxy/COPYING' "$stage/licenses/libepoxy-COPYING.txt"
           Copy-Item 'src/third-party/imgui/LICENSE.txt' "$stage/licenses/imgui-LICENSE.txt"
@@ -547,6 +548,7 @@ jobs:
           cp packaging/linux/io.github.marulian.rbGBA.desktop "${STAGE}/"
           cp res/mgba-256.png "${STAGE}/io.github.marulian.rbGBA.png"
           cp README.md LICENSE "${STAGE}/"
+          cp -r res/shaders "${STAGE}/shaders"
           cp deps/sdl2/LICENSE.txt "${STAGE}/licenses/SDL2-LICENSE.txt"
           cp deps/epoxy/COPYING "${STAGE}/licenses/libepoxy-COPYING.txt"
           cp src/third-party/imgui/LICENSE.txt "${STAGE}/licenses/imgui-LICENSE.txt"
@@ -718,7 +720,7 @@ jobs:
           mkdir -p AppDir/usr/bin AppDir/usr/lib \
             AppDir/usr/share/applications AppDir/usr/share/metainfo \
             AppDir/usr/share/icons/hicolor/256x256/apps \
-            AppDir/usr/share/licenses/rbGBA dist
+            AppDir/usr/share/licenses/rbGBA AppDir/usr/share/rbGBA dist
 
           cp build/sdl/rbGBA AppDir/usr/bin/rbGBA
           strip --strip-unneeded AppDir/usr/bin/rbGBA
@@ -739,6 +741,7 @@ jobs:
           cp res/mgba-256.png AppDir/io.github.marulian.rbGBA.png
           cp res/mgba-256.png AppDir/.DirIcon
           cp res/mgba-256.png AppDir/usr/share/icons/hicolor/256x256/apps/io.github.marulian.rbGBA.png
+          cp -r res/shaders AppDir/usr/share/rbGBA/shaders
 
           cp LICENSE AppDir/usr/share/licenses/rbGBA/LICENSE
           cp deps/sdl2/LICENSE.txt AppDir/usr/share/licenses/rbGBA/SDL2-LICENSE.txt
@@ -883,6 +886,7 @@ jobs:
           cp packaging/handheld/mux_launch.sh "${STAGE}/mux_launch.sh"
           chmod +x "${STAGE}/launch.sh" "${STAGE}/mux_launch.sh"
           cp packaging/handheld/README.md "${STAGE}/README.md"
+          cp -r res/shaders "${STAGE}/shaders"
           cp LICENSE "${STAGE}/LICENSE"
           cp deps/sdl2/LICENSE.txt "${STAGE}/licenses/SDL2-LICENSE.txt"
           cp src/third-party/imgui/LICENSE.txt "${STAGE}/licenses/imgui-LICENSE.txt"

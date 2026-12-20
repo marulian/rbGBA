@@ -115,35 +115,45 @@ void renderGameView(AppRuntime& app) {
 
 	ImGui::Begin("GameViewport", nullptr, flags);
 
-	if (app.gameTex && app.texW > 0 && app.texH > 0) {
-		glBindTexture(GL_TEXTURE_2D, app.gameTex);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, app.settings.linearFilter ? GL_LINEAR : GL_NEAREST);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, app.settings.linearFilter ? GL_LINEAR : GL_NEAREST);
-
+	bool useShader = isShaderPipelineActive(app) && app.shader.frameUploaded;
+	int srcW = useShader ? app.shader.srcW : app.texW;
+	int srcH = useShader ? app.shader.srcH : app.texH;
+	if ((useShader || app.gameTex) && srcW > 0 && srcH > 0) {
 		ImVec2 avail = ImGui::GetContentRegionAvail();
 		float maxW = avail.x;
 		float maxH = avail.y;
 		if (app.settings.lockFrameSize && app.settings.windowScale > 0) {
-			maxW = std::min(avail.x, (float) (app.texW * app.settings.windowScale));
-			maxH = std::min(avail.y, (float) (app.texH * app.settings.windowScale));
+			maxW = std::min(avail.x, (float) (srcW * app.settings.windowScale));
+			maxH = std::min(avail.y, (float) (srcH * app.settings.windowScale));
 		}
 		float drawW = maxW;
 		float drawH = maxH;
 		if (app.settings.integerScaling) {
-			int scaleX = std::max(1, (int) (maxW / (float) app.texW));
-			int scaleY = std::max(1, (int) (maxH / (float) app.texH));
+			int scaleX = std::max(1, (int) (maxW / (float) srcW));
+			int scaleY = std::max(1, (int) (maxH / (float) srcH));
 			int scale = std::min(scaleX, scaleY);
-			drawW = (float) (app.texW * scale);
-			drawH = (float) (app.texH * scale);
+			drawW = (float) (srcW * scale);
+			drawH = (float) (srcH * scale);
 		} else if (app.settings.lockAspectRatio) {
-			float scale = std::min(maxW / (float) app.texW, maxH / (float) app.texH);
-			drawW = (float) app.texW * scale;
-			drawH = (float) app.texH * scale;
+			float scale = std::min(maxW / (float) srcW, maxH / (float) srcH);
+			drawW = (float) srcW * scale;
+			drawH = (float) srcH * scale;
 		}
 		float offX = std::max(0.0f, (avail.x - drawW) * 0.5f);
 		float offY = std::max(0.0f, (avail.y - drawH) * 0.5f);
 		ImGui::SetCursorPos(ImVec2(offX, offY));
-		ImGui::Image((ImTextureID) (intptr_t) app.gameTex, ImVec2(drawW, drawH));
+		if (useShader) {
+			const ImGuiIO& io = ImGui::GetIO();
+			int targetW = std::max(1, (int) (drawW * io.DisplayFramebufferScale.x + 0.5f));
+			int targetH = std::max(1, (int) (drawH * io.DisplayFramebufferScale.y + 0.5f));
+			GLuint outTex = renderShaderPipelineFrame(app, targetW, targetH);
+			ImGui::Image((ImTextureID) (intptr_t) outTex, ImVec2(drawW, drawH), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+		} else {
+			glBindTexture(GL_TEXTURE_2D, app.gameTex);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, app.settings.linearFilter ? GL_LINEAR : GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, app.settings.linearFilter ? GL_LINEAR : GL_NEAREST);
+			ImGui::Image((ImTextureID) (intptr_t) app.gameTex, ImVec2(drawW, drawH));
+		}
 	}
 
 	ImGui::End();

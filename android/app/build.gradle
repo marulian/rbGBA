@@ -37,6 +37,7 @@ android {
     sourceSets {
         main {
             java.srcDirs += ['../third-party/SDL2/android-project/app/src/main/java']
+            assets.srcDirs += [layout.buildDirectory.dir('generated/rbgbaAssets')]
         }
     }
 
@@ -70,3 +71,10 @@ android {
         abortOnError false
     }
 }
+
+tasks.register('copyBundledShaders', Copy) {
+    from('../../res/shaders')
+    into(layout.buildDirectory.dir('generated/rbgbaAssets/shaders'))
+}
+
+preBuild.dependsOn(copyBundledShaders)

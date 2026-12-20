@@ -26,10 +26,12 @@
 #include <mgba-util/threading.h>
 
 #include <SDL.h>
+#if !defined(BUILD_GLES2) && !defined(BUILD_GLES3) && !defined(USE_EPOXY)
 #ifdef RBGBA_UI_USE_GLES
 #include <GLES2/gl2.h>
 #else
 #include <SDL_opengl.h>
+#endif
 #endif
 
 #include <atomic>
@@ -63,7 +65,8 @@ enum FileDialogKind {
 	DIALOG_SAVEGAME = 6,
 	DIALOG_PNG = 7,
 	DIALOG_ANY_FILE = 8,
-	DIALOG_SHARKPORT = 9
+	DIALOG_SHARKPORT = 9,
+	DIALOG_SHADER = 10
 };
 
 enum FileDialogMode {
@@ -110,6 +113,7 @@ struct UiSettings {
 	bool integerScaling = false;
 	bool interframeBlending = false;
 	bool linearFilter = false;
+	std::string shaderPath;
 	int frameskip = 0;
 	float fpsTarget = 60.0f;
 	bool audioSync = true;
@@ -340,6 +344,43 @@ struct SensorRtcEditorState {
 	int offsetSeconds = 0;
 };
 
+struct ShaderCatalogEntry {
+	std::string id;
+	std::string name;
+	std::string author;
+	std::string description;
+	std::string path;
+	bool isUserDir = false;
+};
+
+struct ShaderPipelineState {
+	bool supported = false;
+	bool initialized = false;
+	int maxTexSize = 2048;
+#if defined(BUILD_GLES2) || defined(BUILD_GLES3) || defined(USE_EPOXY)
+	struct mGLES2Context gl2 = {};
+	struct VideoShader activeShader = {};
+	union mGLES2UniformValue preprocessDefaults[4] = {};
+	std::vector<std::vector<union mGLES2UniformValue>> passDefaults;
+#endif
+	std::vector<std::vector<std::string>> passUniformOrder;
+	std::string activeShaderPath;
+	std::string activeShaderResolvedPath;
+	std::string activeShaderKey;
+	int srcW = 0;
+	int srcH = 0;
+	int fboW = 0;
+	int fboH = 0;
+	bool lastFilter = false;
+	bool frameUploaded = false;
+	bool needsResize = true;
+	bool dirty = true;
+	std::string lastError;
+	std::vector<ShaderCatalogEntry> catalog;
+	bool catalogScanned = false;
+	char filterBuf[128] = {};
+};
+
 struct AppRuntime {
 	SDL_Window* window = nullptr;
 	SDL_GLContext glCtx = nullptr;
@@ -473,6 +514,8 @@ struct AppRuntime {
 	bool showLogWindow = false;
 	bool showSettingsWindow = false;
 	bool showAboutWindow = false;
+	bool showShadersWindow = false;
+	ShaderPipelineState shader;
 
 	bool gamesharkButtonHeld = false;
 	bool gamesharkWidgetHeld = false;
@@ -652,6 +695,25 @@ void renderAboutWindow(AppRuntime& app);
 // Tabbed preferences / settings window (ui-settings.cpp)
 void openSettingsWindow(AppRuntime& app);
 void renderSettingsWindow(AppRuntime& app);
+
+// GLSL Shader pipeline & uniform editor (ui-shaders.cpp)
+void initShaderPipeline(AppRuntime& app);
+void deinitShaderPipeline(AppRuntime& app);
+bool isShaderPipelineActive(const AppRuntime& app);
+bool hasCustomShaderActive(const AppRuntime& app);
+void notifyShaderVideoSizeChanged(AppRuntime& app, int w, int h);
+void uploadShaderGameFrame(AppRuntime& app, const uint32_t* rgbaPixels, int w, int h);
+GLuint renderShaderPipelineFrame(AppRuntime& app, int targetW, int h);
+void resetShaderPipelineHistory(AppRuntime& app);
+void scanShaderCatalog(AppRuntime& app);
+bool loadShaderByPath(AppRuntime& app, const std::string& path, bool applySavedUniforms = true);
+void clearCustomShader(AppRuntime& app);
+void saveShaderSettings(AppRuntime& app);
+void revertShaderSettings(AppRuntime& app);
+void restoreShaderDefaults(AppRuntime& app);
+std::string getActiveShaderDisplayName(const AppRuntime& app);
+void openShadersWindow(AppRuntime& app);
+void renderShadersWindow(AppRuntime& app);
 
 } // namespace ui
 } // namespace rbgba
