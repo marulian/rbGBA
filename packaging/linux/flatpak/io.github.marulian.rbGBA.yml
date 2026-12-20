@@ -33,7 +33,6 @@ modules:
     builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
-      - -DBUILD_QT=OFF
       - -DBUILD_SDL=ON
       - -DSDL_VERSION=2
       - -DBUILD_STATIC=ON
@@ -56,7 +55,6 @@ modules:
       - -DUSE_LUA=OFF
       - -DUSE_JSON_C=OFF
       - -DUSE_FREETYPE=OFF
-      - -DUSE_DISCORD_RPC=OFF
       - -DENABLE_SCRIPTING=OFF
       - -DENABLE_GDB_STUB=OFF
       - -DUSE_EDITLINE=OFF

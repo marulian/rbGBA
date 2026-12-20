@@ -1385,9 +1385,14 @@ void renderAboutWindow(AppRuntime& app) {
 
 		std::string feats = "SDL2 + Dear ImGui";
 #ifdef RBGBA_UI_USE_GLES
-		feats += " (OpenGL ES 2.0)";
+		feats += " (OpenGL ES)";
 #else
-		feats += " (OpenGL 2.0)";
+		feats += " (OpenGL)";
+#endif
+#if defined(BUILD_GLES2) || defined(BUILD_GLES3) || defined(USE_EPOXY)
+		if (isShaderPipelineActive(app)) {
+			feats += " | GLSL Shaders";
+		}
 #endif
 #ifdef USE_PNG
 		feats += " | PNG";
