@@ -122,6 +122,8 @@ if((BUILD_GL OR BUILD_GLES2 OR BUILD_GLES3) AND SDL_VERSION EQUAL "2")
 		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-savestates.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-emulation.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-av.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-tools.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-settings.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-dialogs.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-menubar.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-launcher.cpp

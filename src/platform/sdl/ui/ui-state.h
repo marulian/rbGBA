@@ -9,14 +9,19 @@
 #include "rbgba-input.h"
 #include "main.h"
 
+#include <mgba/core/cheats.h>
 #include <mgba/core/config.h>
 #include <mgba/core/core.h>
 #include <mgba/core/log.h>
 #include <mgba/core/netplay.h>
+#include <mgba/core/serialize.h>
 #include <mgba/core/thread.h>
 #include <mgba/feature/commandline.h>
 #ifdef M_CORE_GBA
 #include <mgba/gba/interface.h>
+#endif
+#ifdef M_CORE_GB
+#include <mgba/gb/interface.h>
 #endif
 #include <mgba-util/threading.h>
 
@@ -28,6 +33,7 @@
 #endif
 
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -90,7 +96,11 @@ struct UiSettings {
 	std::string lastRom;
 	std::string lastRomDir;
 	std::string biosPath;
+	std::string gbBiosPath;
+	std::string gbcBiosPath;
+	std::string sgbBiosPath;
 	bool useBios = true;
+	bool skipBios = false;
 	std::vector<std::string> recentRoms;
 	int runAheadFrames = 0;
 	int windowScale = 3;
@@ -110,7 +120,40 @@ struct UiSettings {
 	bool fastForwardMute = false;
 	bool muteOnFocusLost = false;
 	bool muteOnMinimize = false;
+	bool pauseOnFocusLost = false;
+	bool pauseOnMinimize = false;
+	bool suspendScreensaver = true;
+	bool allowOpposingDirections = false;
+	bool vbaBugCompat = true;
+	bool forceGbp = false;
+	bool threadedVideo = false;
+	std::string idleOptimization = "ignore";
+	bool cheatAutoload = true;
+	bool cheatAutosave = true;
+	bool enableRumble = true;
+	int loadStateExtdata = SAVESTATE_SCREENSHOT | SAVESTATE_RTC;
+	int saveStateExtdata = SAVESTATE_SCREENSHOT | SAVESTATE_SAVEDATA | SAVESTATE_CHEATS | SAVESTATE_RTC | SAVESTATE_METADATA;
+	int audioBuffers = 1024;
+	int sampleRate = 44100;
+	std::string savegamePath;
+	std::string savestatePath;
 	std::string screenshotPath;
+	std::string patchPath;
+	std::string cheatsPath;
+#ifdef M_CORE_GB
+	std::string gbModel = "DMG";
+	std::string sgbModel = "SGB";
+	std::string cgbModel = "CGB";
+	std::string cgbHybridModel = "CGB";
+	std::string cgbSgbModel = "CGB";
+	bool sgbBorders = true;
+	int gbColors = GB_COLORS_CGB;
+	uint32_t gbPal[12];
+	bool gbPalCustom = false;
+#endif
+	bool logToStdout = true;
+	bool logToFile = false;
+	std::string logFile;
 	float fastForwardRatio = -1.0f; // -1.0f = Unbounded, else 2.0f..10.0f
 	bool rewindEnable = true;
 	int rewindBufferCapacity = 600;
@@ -150,6 +193,12 @@ struct UiSettings {
 
 	UiSettings() {
 		rbgba::initDefaultInputConfig(input);
+#ifdef M_CORE_GB
+		static const uint32_t kDefaultDmgPal[4] = {0xFFF8F8F8u, 0xFFA8A8A8u, 0xFF505050u, 0xFF000000u};
+		for (int i = 0; i < 12; ++i) {
+			gbPal[i] = kDefaultDmgPal[i % 4];
+		}
+#endif
 	}
 };
 
@@ -239,6 +288,58 @@ struct SolarSensorDriver {
 };
 #endif
 
+struct LogEntry {
+	int category = 0;
+	enum mLogLevel level = mLOG_INFO;
+	std::string categoryName;
+	std::string message;
+};
+
+struct UiLogger {
+	struct mLogger d = {};
+	struct mLogFilter filter = {};
+	bool filterInit = false;
+	Mutex lock;
+	bool lockInit = false;
+	std::deque<LogEntry> entries;
+	bool logToStdout = true;
+	struct VFile* logFile = nullptr;
+	size_t maxEntries = 2000;
+};
+
+struct GameOverrideEditorState {
+	int platform = 0;
+	char gbaId[5] = {};
+	int gbaSaveType = -1;
+	bool hwAutodetect = true;
+	bool hwRtc = false;
+	bool hwGyro = false;
+	bool hwLight = false;
+	bool hwTilt = false;
+	bool hwRumble = false;
+	bool hwGbPlayer = false;
+	int vbaBugCompatMode = 0; // 0 = Default, 1 = On, 2 = Off
+	char idleLoopBuf[16] = {};
+
+	uint32_t gbHeaderCrc32 = 0;
+	int gbModel = 0xFF;
+	int gbMbc = -1;
+	uint32_t gbColors[12] = {};
+	bool gbColorsCustom = false;
+	int gbPresetIdx = 0;
+};
+
+struct SensorRtcEditorState {
+	int rtcMode = 0; // 0 = System, 1 = Fixed, 2 = FakeEpoch, 3 = Offset
+	int year = 2026;
+	int month = 1;
+	int day = 1;
+	int hour = 12;
+	int minute = 0;
+	int second = 0;
+	int offsetSeconds = 0;
+};
+
 struct AppRuntime {
 	SDL_Window* window = nullptr;
 	SDL_GLContext glCtx = nullptr;
@@ -258,8 +359,9 @@ struct AppRuntime {
 	bool hideMenuBar = false;
 	bool windowFocused = true;
 	bool windowMinimized = false;
+	bool pausedByFocus = false;
 
-	struct mStandardLogger logger = {};
+	UiLogger uiLogger;
 	struct mSDLEvents events = {};
 	struct mSDLPlayer player = {};
 	struct mSDLAudio audio = {};
@@ -363,6 +465,28 @@ struct AppRuntime {
 	int layerGlobalOffsetY = 0;
 	int layerOffsetX[kMaxAvChannels] = {};
 	int layerOffsetY[kMaxAvChannels] = {};
+
+	// Milestone C tools, cheats, overrides, sensors, logs, settings & about
+	bool showCheatsWindow = false;
+	bool showOverridesWindow = false;
+	bool showSensorsWindow = false;
+	bool showLogWindow = false;
+	bool showSettingsWindow = false;
+	bool showAboutWindow = false;
+
+	bool gamesharkButtonHeld = false;
+	bool gamesharkWidgetHeld = false;
+	int selectedCheatSet = -1;
+	int cheatCodeType = 0;
+	char cheatSetNameBuf[128] = {};
+	char cheatRenameBuf[128] = {};
+	char cheatCodeBuf[4096] = {};
+	GameOverrideEditorState overrideEditor;
+	SensorRtcEditorState sensorEditor;
+	bool logAutoScroll = true;
+	int logCategoryFilter = -1;
+	char logSearchBuf[128] = {};
+	bool gbPalResetPending = false;
 
 	AppRuntime() {
 		for (int i = 0; i < kMaxAvChannels; ++i) {
@@ -505,6 +629,29 @@ void renderControlsWindow(AppRuntime& app);
 
 // In-game viewport, HUD & touch overlay (ui-gameview.cpp)
 void renderGameView(AppRuntime& app);
+
+// Tools, cheats, overrides, sensors, logs & about (ui-tools.cpp)
+void initUiLogger(AppRuntime& app);
+void deinitUiLogger(AppRuntime& app);
+void applyLoggerConfig(AppRuntime& app);
+void clearUiLogEntries(AppRuntime& app);
+bool saveUiLogToFile(AppRuntime& app, const std::string& path);
+int addCheatLinesToSet(struct mCheatDevice* device, struct mCheatSet* set, const std::string& text, int codeType, int* outFailed = nullptr);
+bool loadCheatsFromFile(AppRuntime& app, const std::string& path);
+bool saveCheatsToFile(AppRuntime& app, const std::string& path);
+void setGamesharkButton(AppRuntime& app, bool down);
+void renderCheatsWindow(AppRuntime& app);
+void openGameOverridesWindow(AppRuntime& app);
+void renderGameOverridesWindow(AppRuntime& app);
+void openSensorsWindow(AppRuntime& app);
+void applyRtcOverride(AppRuntime& app);
+void renderSensorsWindow(AppRuntime& app);
+void renderLogViewerWindow(AppRuntime& app);
+void renderAboutWindow(AppRuntime& app);
+
+// Tabbed preferences / settings window (ui-settings.cpp)
+void openSettingsWindow(AppRuntime& app);
+void renderSettingsWindow(AppRuntime& app);
 
 } // namespace ui
 } // namespace rbgba

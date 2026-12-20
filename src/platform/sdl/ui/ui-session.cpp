@@ -160,7 +160,7 @@ static void attachPlayerToCore(AppRuntime& app) {
 	mSDLEventsLoadConfig(&app.events, mCoreConfigGetInput(&app.core->config));
 	mSDLAttachPlayer(&app.events, &app.player, -1);
 	syncPlayerJoystick(app);
-	app.core->setPeripheral(app.core, mPERIPH_RUMBLE, &app.player.rumble.d.d);
+	app.core->setPeripheral(app.core, mPERIPH_RUMBLE, app.settings.enableRumble ? &app.player.rumble.d.d : nullptr);
 	app.lastAppliedKeys = 0;
 	app.hasAppliedKeys = false;
 }
@@ -266,8 +266,20 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	app.showRomInfoWindow = false;
 	app.showAutofireWindow = false;
 	app.showLayerPlacementWindow = false;
+	app.showCheatsWindow = false;
+	app.showOverridesWindow = false;
+	app.showSensorsWindow = false;
 	app.hideMenuBar = false;
 	app.hasPrevUploadFrame = false;
+	app.pausedByFocus = false;
+	app.gamesharkButtonHeld = false;
+	app.gamesharkWidgetHeld = false;
+	app.selectedCheatSet = -1;
+	app.cheatCodeType = 0;
+	app.cheatSetNameBuf[0] = '\0';
+	app.cheatRenameBuf[0] = '\0';
+	app.cheatCodeBuf[0] = '\0';
+	app.gbPalResetPending = false;
 	app.isNetplay = false;
 	app.state = SESSION_IDLE;
 	app.activeRomName.clear();
@@ -327,6 +339,7 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 			mCoreConfigSetOverrideIntValue(&sec->config, "frameskip", 0);
 
 			if (mCoreLoadFile(sec, romPath.c_str())) {
+				mCoreAutoloadPatch(sec);
 				if (cliArgs) {
 					mArgumentsApplyFileLoads(cliArgs, sec);
 				}
@@ -354,7 +367,7 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 
 	memset(&app.thread, 0, sizeof(app.thread));
 	app.thread.core = app.core;
-	app.thread.logger.logger = &app.logger.d;
+	app.thread.logger.logger = &app.uiLogger.d;
 	app.thread.runAheadSecondary = app.secondary;
 
 	if (!mCoreThreadStart(&app.thread)) {
@@ -369,8 +382,8 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 	    : 60.0f;
 
 	memset(&app.audio, 0, sizeof(app.audio));
-	app.audio.samples = app.core->opts.audioBuffers;
-	app.audio.sampleRate = 44100;
+	app.audio.samples = app.core->opts.audioBuffers ? app.core->opts.audioBuffers : 1024;
+	app.audio.sampleRate = app.core->opts.sampleRate ? app.core->opts.sampleRate : 44100;
 	applyAudioVolume(app);
 	if (!mSDLInitAudio(&app.audio, &app.thread)) {
 		mCoreThreadEnd(&app.thread);
@@ -403,6 +416,14 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 	app.fastForwardHeld = false;
 	app.fastForwardToggled = false;
 	app.rewindingHeld = false;
+	app.pausedByFocus = false;
+	app.gamesharkButtonHeld = false;
+	app.gamesharkWidgetHeld = false;
+	app.selectedCheatSet = -1;
+	app.cheatCodeType = 0;
+	app.cheatSetNameBuf[0] = '\0';
+	app.cheatRenameBuf[0] = '\0';
+	app.cheatCodeBuf[0] = '\0';
 	clearSavestateUndoBuffers(app);
 	clearAllAutofire(app);
 	resetAvChannelStates(app);
@@ -465,12 +486,17 @@ bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struct mArgu
 		return false;
 	}
 	mCoreAutoloadSave(core);
+	bool autoPatched = mCoreAutoloadPatch(core);
+	mCoreAutoloadCheats(core);
 	if (cliArgs) {
 		mArgumentsApplyFileLoads(cliArgs, core);
 	}
 
 	if (!startPreparedSinglePlayerCore(app, core, basenameOf(romPath), romPath, false, cliArgs)) {
 		return false;
+	}
+	if (autoPatched) {
+		app.romPatched = true;
 	}
 
 	app.settings.lastRom = romPath;
@@ -747,7 +773,7 @@ void finishNetplayHandshake(AppRuntime& app) {
 
 	memset(&app.thread, 0, sizeof(app.thread));
 	app.thread.core = app.core;
-	app.thread.logger.logger = &app.logger.d;
+	app.thread.logger.logger = &app.uiLogger.d;
 	app.thread.netplay = &app.netplayCtx;
 
 	if (!mCoreThreadStart(&app.thread)) {
@@ -760,8 +786,8 @@ void finishNetplayHandshake(AppRuntime& app) {
 	}
 
 	memset(&app.audio, 0, sizeof(app.audio));
-	app.audio.samples = app.core->opts.audioBuffers;
-	app.audio.sampleRate = 44100;
+	app.audio.samples = app.core->opts.audioBuffers ? app.core->opts.audioBuffers : 1024;
+	app.audio.sampleRate = app.core->opts.sampleRate ? app.core->opts.sampleRate : 44100;
 	app.audio.jitterSamples = (size_t) app.settings.netplayAudioBufferMs * app.audio.sampleRate / 1000;
 	applyAudioVolume(app);
 	if (!mSDLInitAudio(&app.audio, &app.thread)) {

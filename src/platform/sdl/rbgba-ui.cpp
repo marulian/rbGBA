@@ -136,6 +136,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	std::unique_ptr<AppRuntime> appPtr(new AppRuntime());
 	AppRuntime& app = *appPtr;
 	initAppConfig(app);
+	initUiLogger(app);
 	initSolarSensor(app);
 	syncBuffersFromSettings(app);
 	app.initialArgs = initialArgs;
@@ -161,6 +162,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	app.window = SDL_CreateWindow("rbGBA", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, initW, initH, winFlags);
 	if (!app.window) {
 		printf("Could not create window: %s\n", SDL_GetError());
+		deinitUiLogger(app);
 		deinitAppConfig(app);
 		SDL_Quit();
 		return 1;
@@ -175,6 +177,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	if (!app.glCtx) {
 		printf("Could not create OpenGL context: %s\n", SDL_GetError());
 		SDL_DestroyWindow(app.window);
+		deinitUiLogger(app);
 		deinitAppConfig(app);
 		SDL_Quit();
 		return 1;
@@ -194,8 +197,6 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
-	mStandardLoggerInit(&app.logger);
-	mLogSetDefaultLogger(&app.logger.d);
 	mSDLInitEvents(&app.events);
 	SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
 
@@ -337,25 +338,49 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
 					app.windowFocused = true;
 					applyAudioVolume(app);
+					if (app.pausedByFocus && (!app.settings.pauseOnMinimize || !app.windowMinimized) &&
+					    app.state == SESSION_RUNNING && !app.isNetplay && app.thread.impl) {
+						mCoreThreadUnpause(&app.thread);
+						app.pausedByFocus = false;
+					}
 				} else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
 					app.windowFocused = false;
 					setFastForwardHeld(app, false);
 					setRewindingHeld(app, false);
 					applyAudioVolume(app);
+					if (app.settings.pauseOnFocusLost &&
+					    app.state == SESSION_RUNNING && !app.isNetplay && app.thread.impl &&
+					    !mCoreThreadIsPaused(&app.thread)) {
+						mCoreThreadPause(&app.thread);
+						app.pausedByFocus = true;
+					}
 				} else if (ev.window.event == SDL_WINDOWEVENT_MINIMIZED || ev.window.event == SDL_WINDOWEVENT_HIDDEN) {
 					app.windowMinimized = true;
 					setFastForwardHeld(app, false);
 					setRewindingHeld(app, false);
 					applyAudioVolume(app);
+					if (app.settings.pauseOnMinimize &&
+					    app.state == SESSION_RUNNING && !app.isNetplay && app.thread.impl &&
+					    !mCoreThreadIsPaused(&app.thread)) {
+						mCoreThreadPause(&app.thread);
+						app.pausedByFocus = true;
+					}
 				} else if (ev.window.event == SDL_WINDOWEVENT_RESTORED || ev.window.event == SDL_WINDOWEVENT_SHOWN) {
 					app.windowMinimized = false;
 					applyAudioVolume(app);
+					if (app.pausedByFocus && (!app.settings.pauseOnFocusLost || app.windowFocused) &&
+					    app.state == SESSION_RUNNING && !app.isNetplay && app.thread.impl) {
+						mCoreThreadUnpause(&app.thread);
+						app.pausedByFocus = false;
+					}
 				}
 			}
 
 			if (app.state == SESSION_RUNNING) {
 				bool uiBlockingGame = app.showControlsWindow || app.showRomInfoWindow || app.showAutofireWindow ||
-				                      app.showLayerPlacementWindow || app.statePicker.open || app.inputCapture.active ||
+				                      app.showLayerPlacementWindow || app.showCheatsWindow || app.showOverridesWindow ||
+				                      app.showSensorsWindow || app.showLogWindow || app.showSettingsWindow ||
+				                      app.showAboutWindow || app.statePicker.open || app.inputCapture.active ||
 				                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 #ifdef USE_PNG
 				if (ev.type == SDL_KEYDOWN && !uiBlockingGame) {
@@ -415,6 +440,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 					           (sym == SDLK_p || sym == SDLK_n || sym == SDLK_r || sym == SDLK_b)) {
 						if (!ev.key.repeat) {
 							if (sym == SDLK_p) {
+								app.pausedByFocus = false;
 								mCoreThreadTogglePause(&app.thread);
 							} else if (sym == SDLK_n) {
 								frameAdvanceSession(app);
@@ -508,7 +534,9 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 #endif
 
 		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.showRomInfoWindow ||
-		                          app.showAutofireWindow || app.showLayerPlacementWindow || app.statePicker.open ||
+		                          app.showAutofireWindow || app.showLayerPlacementWindow || app.showCheatsWindow ||
+		                          app.showOverridesWindow || app.showSensorsWindow || app.showLogWindow ||
+		                          app.showSettingsWindow || app.showAboutWindow || app.statePicker.open ||
 		                          app.wasUiPopupOpen || app.showMenuInFullscreen;
 		bool allowUiGamepadNav = allowUiKeyboardNav && !app.inputCapture.active;
 		if (allowUiKeyboardNav) {
@@ -545,7 +573,9 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 
 		if (app.state == SESSION_RUNNING) {
 			bool uiBlockingGame = app.showControlsWindow || app.showRomInfoWindow || app.showAutofireWindow ||
-			                      app.showLayerPlacementWindow || app.statePicker.open || app.inputCapture.active ||
+			                      app.showLayerPlacementWindow || app.showCheatsWindow || app.showOverridesWindow ||
+			                      app.showSensorsWindow || app.showLogWindow || app.showSettingsWindow ||
+			                      app.showAboutWindow || app.statePicker.open || app.inputCapture.active ||
 			                      app.showMenuInFullscreen || io.WantTextInput ||
 			                      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 			if (uiBlockingGame) {
@@ -585,6 +615,24 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		if (app.showLayerPlacementWindow) {
 			renderLayerPlacementWindow(app);
 		}
+		if (app.showCheatsWindow) {
+			renderCheatsWindow(app);
+		}
+		if (app.showOverridesWindow) {
+			renderGameOverridesWindow(app);
+		}
+		if (app.showSensorsWindow) {
+			renderSensorsWindow(app);
+		}
+		if (app.showLogWindow) {
+			renderLogViewerWindow(app);
+		}
+		if (app.showSettingsWindow) {
+			renderSettingsWindow(app);
+		}
+		if (app.showAboutWindow) {
+			renderAboutWindow(app);
+		}
 		renderSavestatePickerModal(app);
 #ifndef _WIN32
 		renderFileBrowserModal(app);
@@ -623,7 +671,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	}
 
 	mSDLDeinitEvents(&app.events);
-	mStandardLoggerDeinit(&app.logger);
+	deinitUiLogger(app);
 	deinitAppConfig(app);
 
 	SDL_GL_DeleteContext(app.glCtx);

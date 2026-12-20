@@ -80,14 +80,15 @@ void renderMainMenuBar(AppRuntime& app) {
 		ImGui::Separator();
 
 		if (ImGui::BeginMenu("Save Games", singlePlayerRunning)) {
+			std::string saveDir = app.settings.savegamePath.empty() ? app.settings.lastRomDir : app.settings.savegamePath;
 			if (ImGui::MenuItem("Load Alternate Save...")) {
-				requestOpenFile(app, DIALOG_SAVEGAME, app.settings.lastRomDir, "Load Alternate Save",
+				requestOpenFile(app, DIALOG_SAVEGAME, saveDir, "Load Alternate Save",
 				                [](AppRuntime& a, const std::string& picked) {
 					                loadAlternateSaveFile(a, picked, false);
 				                });
 			}
 			if (ImGui::MenuItem("Load Temporary Save...")) {
-				requestOpenFile(app, DIALOG_SAVEGAME, app.settings.lastRomDir, "Load Temporary Save",
+				requestOpenFile(app, DIALOG_SAVEGAME, saveDir, "Load Temporary Save",
 				                [](AppRuntime& a, const std::string& picked) {
 					                loadAlternateSaveFile(a, picked, true);
 				                });
@@ -95,14 +96,14 @@ void renderMainMenuBar(AppRuntime& app) {
 #ifdef M_CORE_GBA
 			ImGui::Separator();
 			if (ImGui::MenuItem("Import GameShark Save...", nullptr, false, isGbaRunning)) {
-				requestOpenFile(app, DIALOG_SHARKPORT, app.settings.lastRomDir, "Import GameShark Save",
+				requestOpenFile(app, DIALOG_SHARKPORT, saveDir, "Import GameShark Save",
 				                [](AppRuntime& a, const std::string& picked) {
 					                importSharkportFile(a, picked);
 				                });
 			}
 			if (ImGui::MenuItem("Export GameShark Save...", nullptr, false, isGbaRunning)) {
 				std::string defName = app.activeRomName.empty() ? "save.sps" : (app.activeRomName + ".sps");
-				requestSaveFile(app, DIALOG_SHARKPORT, app.settings.lastRomDir, defName, "Export GameShark Save",
+				requestSaveFile(app, DIALOG_SHARKPORT, saveDir, defName, "Export GameShark Save",
 				                [](AppRuntime& a, const std::string& picked) {
 					                exportSharkportFile(a, picked);
 				                });
@@ -112,7 +113,8 @@ void renderMainMenuBar(AppRuntime& app) {
 		}
 
 		if (ImGui::MenuItem("Load Patch...", nullptr, false, singlePlayerRunning)) {
-			requestOpenFile(app, DIALOG_PATCH, app.settings.lastRomDir, "Load Patch (.ips/.ups/.bps)",
+			std::string patchDir = app.settings.patchPath.empty() ? app.settings.lastRomDir : app.settings.patchPath;
+			requestOpenFile(app, DIALOG_PATCH, patchDir, "Load Patch (.ips/.ups/.bps)",
 			                [](AppRuntime& a, const std::string& picked) {
 				                loadPatchFile(a, picked);
 			                });
@@ -125,6 +127,7 @@ void renderMainMenuBar(AppRuntime& app) {
 		ImGui::Separator();
 
 		if (ImGui::BeginMenu("Save States", singlePlayerRunning)) {
+			std::string stateDir = app.settings.savestatePath.empty() ? app.settings.lastRomDir : app.settings.savestatePath;
 			if (ImGui::MenuItem("Load State...", "F10")) {
 				openSavestatePicker(app, false);
 			}
@@ -132,14 +135,14 @@ void renderMainMenuBar(AppRuntime& app) {
 				openSavestatePicker(app, true);
 			}
 			if (ImGui::MenuItem("Load State File...")) {
-				requestOpenFile(app, DIALOG_SAVESTATE, app.settings.lastRomDir, "Load State File",
+				requestOpenFile(app, DIALOG_SAVESTATE, stateDir, "Load State File",
 				                [](AppRuntime& a, const std::string& picked) {
 					                loadStateFromFile(a, picked);
 				                });
 			}
 			if (ImGui::MenuItem("Save State File...")) {
 				std::string defName = app.activeRomName.empty() ? "state.state" : (app.activeRomName + ".state");
-				requestSaveFile(app, DIALOG_SAVESTATE, app.settings.lastRomDir, defName, "Save State File",
+				requestSaveFile(app, DIALOG_SAVESTATE, stateDir, defName, "Save State File",
 				                [](AppRuntime& a, const std::string& picked) {
 					                saveStateToFile(a, picked);
 				                });
@@ -212,6 +215,7 @@ void renderMainMenuBar(AppRuntime& app) {
 	if (running && ImGui::BeginMenu("Emulation")) {
 		bool paused = mCoreThreadIsPaused(&app.thread);
 		if (ImGui::MenuItem(paused ? "Resume" : "Pause", "Ctrl+P", paused, !app.isNetplay)) {
+			app.pausedByFocus = false;
 			mCoreThreadTogglePause(&app.thread);
 		}
 		if (ImGui::MenuItem("Next Frame", "Ctrl+N", false, !app.isNetplay)) {
@@ -565,6 +569,47 @@ void renderMainMenuBar(AppRuntime& app) {
 			app.inputCapture.feedback = "Controls reset to defaults.";
 			app.inputCapture.feedbackIsWarning = false;
 			saveAppConfig(app);
+		}
+		ImGui::EndMenu();
+	}
+
+	if (ImGui::BeginMenu("Tools")) {
+		if (ImGui::MenuItem("Settings...", nullptr, app.showSettingsWindow)) {
+			if (app.showSettingsWindow) {
+				app.showSettingsWindow = false;
+			} else {
+				openSettingsWindow(app);
+			}
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("Cheats...", nullptr, &app.showCheatsWindow, singlePlayerRunning)) {
+		}
+		bool gsHeld = app.gamesharkButtonHeld;
+		if (ImGui::MenuItem("Hold GameShark Button", nullptr, &gsHeld, singlePlayerRunning)) {
+			setGamesharkButton(app, gsHeld);
+		}
+		if (ImGui::MenuItem("Game Overrides...", nullptr, app.showOverridesWindow, singlePlayerRunning && !app.isBiosSession)) {
+			if (app.showOverridesWindow) {
+				app.showOverridesWindow = false;
+			} else {
+				openGameOverridesWindow(app);
+			}
+		}
+		if (ImGui::MenuItem("Game Pak Sensors & RTC...", nullptr, app.showSensorsWindow, singlePlayerRunning)) {
+			if (app.showSensorsWindow) {
+				app.showSensorsWindow = false;
+			} else {
+				openSensorsWindow(app);
+			}
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("View Logs...", nullptr, &app.showLogWindow)) {
+		}
+		ImGui::EndMenu();
+	}
+
+	if (ImGui::BeginMenu("Help")) {
+		if (ImGui::MenuItem("About rbGBA...", nullptr, &app.showAboutWindow)) {
 		}
 		ImGui::EndMenu();
 	}

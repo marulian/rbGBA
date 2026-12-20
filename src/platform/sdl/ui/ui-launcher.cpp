@@ -238,6 +238,10 @@ static void renderSettingsTab(AppRuntime& app) {
 	if (ImGui::Button("Configure Controls...", ImVec2(200, 32))) {
 		app.showControlsWindow = true;
 	}
+	ImGui::SameLine();
+	if (ImGui::Button("Open Full Settings...", ImVec2(200, 32))) {
+		openSettingsWindow(app);
+	}
 
 	ImGui::Spacing();
 	if (ImGui::Button("Save Settings")) {
