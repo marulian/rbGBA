@@ -192,6 +192,7 @@ public class RbGbaActivity extends SDLActivity {
             case 5: return "cheats";
             case 6: return "saves";
             case 7: return "screenshots";
+            case 9: return "saves";
             default: return "roms";
         }
     }
@@ -205,6 +206,7 @@ public class RbGbaActivity extends SDLActivity {
             case 6: return "save.sav";
             case 7: return "screenshot.png";
             case 8: return "file.bin";
+            case 9: return "save.sps";
             default: return "game.gba";
         }
     }

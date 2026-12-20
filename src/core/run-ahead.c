@@ -61,7 +61,7 @@ static bool _hasDynamicSensors(struct mCore* core) {
 #ifdef M_CORE_GBA
 	case mPLATFORM_GBA: {
 		struct GBA* gba = core->board;
-		if (gba->rotationSource || gba->luminanceSource) {
+		if (gba->rotationSource) {
 			return true;
 		}
 		if (gba->memory.hw.devices & (HW_RTC | HW_GYRO | HW_TILT | HW_LIGHT_SENSOR)) {

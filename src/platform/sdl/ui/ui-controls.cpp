@@ -340,7 +340,7 @@ void renderControlsWindow(AppRuntime& app) {
 		}
 	}
 
-	ImGui::TextDisabled("Hotkeys: Alt+Enter Fullscreen | F3 HUD | F1 Fullscreen Menu | Tab Fast-Forward | ` Rewind");
+	ImGui::TextDisabled("Hotkeys: Alt+Enter Fullscreen | Ctrl+H HUD | Ctrl+M Fullscreen Menu | Tab Fast-Forward | ` Rewind");
 	ImGui::SameLine(ImGui::GetContentRegionAvail().x - 86);
 	if (ImGui::Button("Close", ImVec2(90, 0))) {
 		app.showControlsWindow = false;

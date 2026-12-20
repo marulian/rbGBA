@@ -12,23 +12,194 @@
 namespace rbgba {
 namespace ui {
 
+static void openOrPlayRecentRom(AppRuntime& app, const std::string& path) {
+	if (path.empty()) {
+		return;
+	}
+	if (app.state == SESSION_RUNNING) {
+		stopSession(app, false);
+	}
+	if (app.state == SESSION_IDLE) {
+		startSinglePlayer(app, path, nullptr);
+	}
+}
+
 void renderMainMenuBar(AppRuntime& app) {
 	if (!ImGui::BeginMainMenuBar()) {
 		return;
 	}
+	bool running = (app.state == SESSION_RUNNING && app.core != nullptr);
+	bool singlePlayerRunning = (running && !app.isNetplay);
+	bool isGbaRunning = (singlePlayerRunning && app.core->platform(app.core) == mPLATFORM_GBA);
+
 	if (ImGui::BeginMenu("File")) {
-		if (app.state == SESSION_IDLE) {
-			if (ImGui::MenuItem("Open & Play ROM...")) {
-				requestFilePick(app, DIALOG_ALL_ROMS, TARGET_OPEN_AND_PLAY, 0, app.settings.lastRomDir);
+		if (ImGui::MenuItem("Open & Play ROM...", nullptr, false, app.state != SESSION_NETPLAY_CONNECTING)) {
+			requestOpenFile(app, DIALOG_ALL_ROMS, app.settings.lastRomDir, "Open ROM",
+			                [](AppRuntime& a, const std::string& picked) {
+				                openOrPlayRecentRom(a, picked);
+			                });
+		}
+
+		if (ImGui::BeginMenu("Recent ROMs")) {
+			if (app.settings.recentRoms.empty()) {
+				ImGui::MenuItem("(Empty)", nullptr, false, false);
+			} else {
+				for (size_t i = 0; i < app.settings.recentRoms.size(); ++i) {
+					const std::string& r = app.settings.recentRoms[i];
+					std::string label = basenameOf(r) + "##menuRec" + std::to_string(i);
+					bool active = (running && app.activeRomPath == r);
+					if (ImGui::MenuItem(label.c_str(), nullptr, active, app.state != SESSION_NETPLAY_CONNECTING)) {
+						openOrPlayRecentRom(app, r);
+					}
+					if (ImGui::IsItemHovered()) {
+						ImGui::SetTooltip("%s", r.c_str());
+					}
+				}
+				ImGui::Separator();
+				if (ImGui::MenuItem("Clear Recent ROMs")) {
+					app.settings.recentRoms.clear();
+					saveAppConfig(app);
+				}
 			}
-		} else if (app.state == SESSION_RUNNING) {
-			if (ImGui::MenuItem("Reset Game", nullptr, false, !app.isNetplay)) {
+			ImGui::EndMenu();
+		}
+
+#ifdef M_CORE_GBA
+		if (ImGui::MenuItem("Boot BIOS", nullptr, false, app.state != SESSION_NETPLAY_CONNECTING)) {
+			if (!app.settings.biosPath.empty()) {
+				startBiosSession(app, app.settings.biosPath);
+			} else {
+				requestOpenFile(app, DIALOG_BIOS, app.settings.lastRomDir, "Select GBA BIOS",
+				                [](AppRuntime& a, const std::string& picked) {
+					                startBiosSession(a, picked);
+				                });
+			}
+		}
+#endif
+
+		ImGui::Separator();
+
+		if (ImGui::BeginMenu("Save Games", singlePlayerRunning)) {
+			if (ImGui::MenuItem("Load Alternate Save...")) {
+				requestOpenFile(app, DIALOG_SAVEGAME, app.settings.lastRomDir, "Load Alternate Save",
+				                [](AppRuntime& a, const std::string& picked) {
+					                loadAlternateSaveFile(a, picked, false);
+				                });
+			}
+			if (ImGui::MenuItem("Load Temporary Save...")) {
+				requestOpenFile(app, DIALOG_SAVEGAME, app.settings.lastRomDir, "Load Temporary Save",
+				                [](AppRuntime& a, const std::string& picked) {
+					                loadAlternateSaveFile(a, picked, true);
+				                });
+			}
+#ifdef M_CORE_GBA
+			ImGui::Separator();
+			if (ImGui::MenuItem("Import GameShark Save...", nullptr, false, isGbaRunning)) {
+				requestOpenFile(app, DIALOG_SHARKPORT, app.settings.lastRomDir, "Import GameShark Save",
+				                [](AppRuntime& a, const std::string& picked) {
+					                importSharkportFile(a, picked);
+				                });
+			}
+			if (ImGui::MenuItem("Export GameShark Save...", nullptr, false, isGbaRunning)) {
+				std::string defName = app.activeRomName.empty() ? "save.sps" : (app.activeRomName + ".sps");
+				requestSaveFile(app, DIALOG_SHARKPORT, app.settings.lastRomDir, defName, "Export GameShark Save",
+				                [](AppRuntime& a, const std::string& picked) {
+					                exportSharkportFile(a, picked);
+				                });
+			}
+#endif
+			ImGui::EndMenu();
+		}
+
+		if (ImGui::MenuItem("Load Patch...", nullptr, false, singlePlayerRunning)) {
+			requestOpenFile(app, DIALOG_PATCH, app.settings.lastRomDir, "Load Patch (.ips/.ups/.bps)",
+			                [](AppRuntime& a, const std::string& picked) {
+				                loadPatchFile(a, picked);
+			                });
+		}
+
+		if (ImGui::MenuItem("ROM Info...", nullptr, false, running)) {
+			openRomInfoWindow(app);
+		}
+
+		ImGui::Separator();
+
+		if (ImGui::BeginMenu("Save States", singlePlayerRunning)) {
+			if (ImGui::MenuItem("Load State...", "F10")) {
+				openSavestatePicker(app, false);
+			}
+			if (ImGui::MenuItem("Save State...", "Shift+F10")) {
+				openSavestatePicker(app, true);
+			}
+			if (ImGui::MenuItem("Load State File...")) {
+				requestOpenFile(app, DIALOG_SAVESTATE, app.settings.lastRomDir, "Load State File",
+				                [](AppRuntime& a, const std::string& picked) {
+					                loadStateFromFile(a, picked);
+				                });
+			}
+			if (ImGui::MenuItem("Save State File...")) {
+				std::string defName = app.activeRomName.empty() ? "state.state" : (app.activeRomName + ".state");
+				requestSaveFile(app, DIALOG_SAVESTATE, app.settings.lastRomDir, defName, "Save State File",
+				                [](AppRuntime& a, const std::string& picked) {
+					                saveStateToFile(a, picked);
+				                });
+			}
+			ImGui::Separator();
+			if (ImGui::BeginMenu("Quick Load")) {
+				char recentLbl[48];
+				snprintf(recentLbl, sizeof(recentLbl), "Load Recent (Slot %d)", app.lastStateSlot);
+				if (ImGui::MenuItem(recentLbl)) {
+					loadStateSlot(app, app.lastStateSlot);
+				}
+				if (ImGui::MenuItem("Undo Load State", "F11", false, canUndoLoadState(app))) {
+					undoLoadState(app);
+				}
+				ImGui::Separator();
+				for (int s = 1; s <= 9; ++s) {
+					char lbl[32];
+					char sc[16];
+					snprintf(lbl, sizeof(lbl), "State %d", s);
+					snprintf(sc, sizeof(sc), "F%d", s);
+					if (ImGui::MenuItem(lbl, sc, app.lastStateSlot == s)) {
+						loadStateSlot(app, s);
+					}
+				}
+				ImGui::EndMenu();
+			}
+			if (ImGui::BeginMenu("Quick Save")) {
+				char recentLbl[48];
+				snprintf(recentLbl, sizeof(recentLbl), "Save Recent (Slot %d)", app.lastStateSlot);
+				if (ImGui::MenuItem(recentLbl)) {
+					saveStateSlot(app, app.lastStateSlot);
+				}
+				if (ImGui::MenuItem("Undo Save State", "Shift+F11", false, canUndoSaveState(app))) {
+					undoSaveState(app);
+				}
+				ImGui::Separator();
+				for (int s = 1; s <= 9; ++s) {
+					char lbl[32];
+					char sc[20];
+					snprintf(lbl, sizeof(lbl), "State %d", s);
+					snprintf(sc, sizeof(sc), "Shift+F%d", s);
+					if (ImGui::MenuItem(lbl, sc, app.lastStateSlot == s)) {
+						saveStateSlot(app, s);
+					}
+				}
+				ImGui::EndMenu();
+			}
+			ImGui::EndMenu();
+		}
+
+		if (running) {
+			ImGui::Separator();
+			if (ImGui::MenuItem("Reset Game", "Ctrl+R", false, !app.isNetplay)) {
 				mCoreThreadReset(&app.thread);
 			}
 			if (ImGui::MenuItem(app.isNetplay ? "Disconnect & Return to Launcher" : "Stop & Return to Launcher")) {
 				stopSession(app, false);
 			}
 		}
+
 		ImGui::Separator();
 		if (ImGui::MenuItem("Exit", "Alt+F4")) {
 			app.running = false;
@@ -36,11 +207,113 @@ void renderMainMenuBar(AppRuntime& app) {
 		ImGui::EndMenu();
 	}
 
-	if (app.state == SESSION_RUNNING && ImGui::BeginMenu("Emulation")) {
+	if (running && ImGui::BeginMenu("Emulation")) {
 		bool paused = mCoreThreadIsPaused(&app.thread);
-		if (ImGui::MenuItem(paused ? "Resume" : "Pause", nullptr, paused, !app.isNetplay)) {
+		if (ImGui::MenuItem(paused ? "Resume" : "Pause", "Ctrl+P", paused, !app.isNetplay)) {
 			mCoreThreadTogglePause(&app.thread);
 		}
+		if (ImGui::MenuItem("Next Frame", "Ctrl+N", false, !app.isNetplay)) {
+			frameAdvanceSession(app);
+		}
+
+		ImGui::Separator();
+		if (ImGui::MenuItem("Replace ROM...", nullptr, false, !app.isNetplay)) {
+			requestOpenFile(app, DIALOG_ALL_ROMS, app.settings.lastRomDir, "Replace ROM",
+			                [](AppRuntime& a, const std::string& picked) {
+				                replaceRomFile(a, picked);
+			                });
+		}
+		if (ImGui::MenuItem("Yank Game Pak", nullptr, false, !app.isNetplay)) {
+			yankGamePak(app);
+		}
+
+		ImGui::Separator();
+		bool ffOn = app.fastForwardToggled;
+		if (ImGui::MenuItem("Fast Forward", "Shift+Tab", &ffOn, !app.isNetplay)) {
+			setFastForwardToggled(app, ffOn);
+		}
+		if (ImGui::BeginMenu("Fast Forward Speed", !app.isNetplay)) {
+			if (ImGui::MenuItem("Unbounded", nullptr, app.settings.fastForwardRatio <= 0.0f)) {
+				setFastForwardRatio(app, -1.0f);
+			}
+			ImGui::Separator();
+			for (int r = 2; r <= 10; ++r) {
+				char lbl[16];
+				snprintf(lbl, sizeof(lbl), "%dx", r);
+				bool sel = (app.settings.fastForwardRatio > 0.0f &&
+				            (int) (app.settings.fastForwardRatio + 0.5f) == r);
+				if (ImGui::MenuItem(lbl, nullptr, sel)) {
+					setFastForwardRatio(app, (float) r);
+				}
+			}
+			ImGui::Separator();
+			if (ImGui::MenuItem("Increase Speed", nullptr, false,
+			                    app.settings.fastForwardRatio > 0.0f && app.settings.fastForwardRatio < 10.0f)) {
+				setFastForwardRatio(app, app.settings.fastForwardRatio + 1.0f);
+			}
+			if (ImGui::MenuItem("Decrease Speed", nullptr, false,
+			                    app.settings.fastForwardRatio >= 3.0f)) {
+				setFastForwardRatio(app, app.settings.fastForwardRatio - 1.0f);
+			}
+			ImGui::EndMenu();
+		}
+
+		if (ImGui::BeginMenu("Rewind", !app.isNetplay)) {
+			if (ImGui::MenuItem("Step Backwards", "Ctrl+B", false, app.settings.rewindEnable)) {
+				rewindStepBack(app, 1);
+			}
+			if (ImGui::MenuItem("Rewind to Start", "Shift+`", false, app.settings.rewindEnable)) {
+				rewindStepBack(app, 0);
+			}
+			ImGui::Separator();
+			if (ImGui::MenuItem("Enable Rewind", nullptr, &app.settings.rewindEnable)) {
+				applyRewindSettings(app);
+			}
+			if (ImGui::BeginMenu("Buffer Capacity")) {
+				static const int kCaps[] = {120, 300, 600, 1200, 1800, 3600};
+				for (int c : kCaps) {
+					char lbl[32];
+					snprintf(lbl, sizeof(lbl), "%d states", c);
+					if (ImGui::MenuItem(lbl, nullptr, app.settings.rewindBufferCapacity == c)) {
+						app.settings.rewindBufferCapacity = c;
+						applyRewindSettings(app);
+					}
+				}
+				ImGui::EndMenu();
+			}
+			ImGui::EndMenu();
+		}
+
+#ifdef M_CORE_GBA
+		if (ImGui::BeginMenu("Solar Sensor", isGbaRunning)) {
+			if (ImGui::MenuItem("Increase Level", nullptr, false, app.settings.solarLevel < 10)) {
+				setSolarLevel(app, app.settings.solarLevel + 1);
+			}
+			if (ImGui::MenuItem("Decrease Level", nullptr, false, app.settings.solarLevel > 0)) {
+				setSolarLevel(app, app.settings.solarLevel - 1);
+			}
+			if (ImGui::MenuItem("Brightest (10)")) {
+				setSolarLevel(app, 10);
+			}
+			if (ImGui::MenuItem("Darkest (0)")) {
+				setSolarLevel(app, 0);
+			}
+			ImGui::Separator();
+			for (int lvl = 0; lvl <= 10; ++lvl) {
+				char lbl[32];
+				snprintf(lbl, sizeof(lbl), "Brightness %d", lvl);
+				if (ImGui::MenuItem(lbl, nullptr, app.settings.solarLevel == lvl)) {
+					setSolarLevel(app, lvl);
+				}
+			}
+			ImGui::EndMenu();
+		}
+#endif
+
+		if (ImGui::MenuItem("Autofire...", nullptr, &app.showAutofireWindow, !app.isNetplay)) {
+		}
+
+		ImGui::Separator();
 		if (ImGui::BeginMenu("Run-Ahead")) {
 			if (app.isNetplay) {
 				ImGui::MenuItem("Configured at netplay launch", nullptr, false, false);
@@ -74,7 +347,7 @@ void renderMainMenuBar(AppRuntime& app) {
 		if (ImGui::MenuItem("Bilinear Filtering", nullptr, &app.settings.linearFilter)) {
 			saveAppConfig(app);
 		}
-		if (ImGui::MenuItem("Show HUD Overlay", "F3", &app.settings.showHud)) {
+		if (ImGui::MenuItem("Show HUD Overlay", "Ctrl+H", &app.settings.showHud)) {
 			saveAppConfig(app);
 		}
 		if (ImGui::MenuItem("On-Screen Touch Controls", nullptr, &app.settings.showTouchControls)) {

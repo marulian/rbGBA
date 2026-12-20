@@ -175,6 +175,38 @@ void renderGameView(AppRuntime& app) {
 					ImGui::SameLine();
 					ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.25f, 1.0f), "| PAUSED");
 				}
+				if (app.fastForwardHeld || app.fastForwardToggled) {
+					ImGui::SameLine();
+					if (app.settings.fastForwardRatio > 0.0f) {
+						ImGui::TextColored(ImVec4(0.40f, 0.85f, 1.0f, 1.0f), "| FF %.0fx", app.settings.fastForwardRatio);
+					} else {
+						ImGui::TextColored(ImVec4(0.40f, 0.85f, 1.0f, 1.0f), "| FF");
+					}
+				}
+				if (app.rewindingHeld) {
+					ImGui::SameLine();
+					ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.95f, 1.0f), "| REWIND");
+				}
+				if (hasAnyAutofireEnabled(app)) {
+					ImGui::SameLine();
+					ImGui::TextColored(ImVec4(0.55f, 0.95f, 0.55f, 1.0f), "| AF");
+				}
+			}
+		}
+		ImGui::End();
+	}
+
+	if (!app.osdToast.empty() && SDL_GetTicks() < app.osdToastUntilMs) {
+		ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 12.0f, vp->WorkPos.y + vp->WorkSize.y - 12.0f), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+		ImGui::SetNextWindowBgAlpha(0.78f);
+		ImGuiWindowFlags toastFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+		                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+		                              ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
+		if (ImGui::Begin("OsdToast", nullptr, toastFlags)) {
+			if (app.osdToastIsError) {
+				ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", app.osdToast.c_str());
+			} else {
+				ImGui::TextUnformatted(app.osdToast.c_str());
 			}
 		}
 		ImGui::End();

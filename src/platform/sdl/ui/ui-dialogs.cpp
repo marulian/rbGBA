@@ -51,6 +51,7 @@ static const char* defaultExtForKind(FileDialogKind kind) {
 	case DIALOG_CHEATS: return "cheats";
 	case DIALOG_SAVEGAME: return "sav";
 	case DIALOG_PNG: return "png";
+	case DIALOG_SHARKPORT: return "sps";
 	case DIALOG_ALL_ROMS:
 	case DIALOG_PATCH:
 	case DIALOG_ANY_FILE:
@@ -122,6 +123,8 @@ bool fileMatchesDialogKind(const std::string& name, FileDialogKind kind) {
 		return ext == ".sav" || ext == ".srm";
 	case DIALOG_PNG:
 		return ext == ".png";
+	case DIALOG_SHARKPORT:
+		return ext == ".sps" || ext == ".xps" || ext == ".gsv";
 	case DIALOG_ANY_FILE:
 	default:
 		return true;
@@ -138,6 +141,7 @@ static std::string defaultDialogTitle(FileDialogKind kind, FileDialogMode mode) 
 		case DIALOG_CHEATS: return "Save Cheats";
 		case DIALOG_SAVEGAME: return "Export Save";
 		case DIALOG_PNG: return "Save Screenshot";
+		case DIALOG_SHARKPORT: return "Export GameShark Save";
 		default: return "Save File";
 		}
 	}
@@ -150,6 +154,7 @@ static std::string defaultDialogTitle(FileDialogKind kind, FileDialogMode mode) 
 	case DIALOG_CHEATS: return "Load Cheats";
 	case DIALOG_SAVEGAME: return "Import Save";
 	case DIALOG_PNG: return "Select Image";
+	case DIALOG_SHARKPORT: return "Import GameShark Save";
 	case DIALOG_ANY_FILE:
 	default: return "Select File";
 	}
@@ -393,6 +398,8 @@ static const wchar_t* winFilterForKind(FileDialogKind kind) {
 		return L"Save Files (*.sav;*.srm)\0*.sav;*.srm\0All Files (*.*)\0*.*\0";
 	case DIALOG_PNG:
 		return L"PNG Images (*.png)\0*.png\0All Files (*.*)\0*.*\0";
+	case DIALOG_SHARKPORT:
+		return L"GameShark Saves (*.sps;*.xps;*.gsv)\0*.sps;*.xps;*.gsv\0All Files (*.*)\0*.*\0";
 	case DIALOG_ANY_FILE:
 	default:
 		return L"All Files (*.*)\0*.*\0";
@@ -408,6 +415,7 @@ static const wchar_t* winDefExtForKind(FileDialogKind kind) {
 	case DIALOG_BIOS: return L"bin";
 	case DIALOG_SAVEGAME: return L"sav";
 	case DIALOG_PNG: return L"png";
+	case DIALOG_SHARKPORT: return L"sps";
 	case DIALOG_SAVESTATE:
 	case DIALOG_CHEATS:
 	default: return nullptr;

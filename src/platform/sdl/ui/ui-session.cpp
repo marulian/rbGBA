@@ -238,12 +238,143 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	memset(&app.thread, 0, sizeof(app.thread));
 
 	cleanupSessionCores(app);
+	clearSavestateUndoBuffers(app);
+	closeSavestatePicker(app);
+	destroySavestatePickerTextures(app);
+	clearAllAutofire(app);
+	app.showRomInfoWindow = false;
+	app.showAutofireWindow = false;
 	app.isNetplay = false;
 	app.state = SESSION_IDLE;
 	app.activeRomName.clear();
+	app.activeRomPath.clear();
+	app.activeSavePath.clear();
+	app.romPatched = false;
+	app.isBiosSession = false;
+	app.forceFrameRefresh = false;
+	app.fastForwardHeld = false;
+	app.fastForwardToggled = false;
+	app.rewindingHeld = false;
+	app.lastStateSlot = 1;
+	app.osdToast.clear();
+	app.osdToastUntilMs = 0;
 	app.lastAppliedKeys = 0;
 	app.hasAppliedKeys = false;
 	SDL_SetWindowTitle(app.window, "rbGBA");
+}
+
+bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const std::string& displayName,
+                                   const std::string& romPath, bool isBios, struct mArguments* cliArgs) {
+	unsigned curW = 0, curH = 0;
+	core->currentVideoSize(core, &curW, &curH);
+	ensureVideoBuffers(app, curW, curH);
+
+	if (!isBios && core->opts.runAheadFrames > 0) {
+		const char* threadedVideoVal = mCoreConfigGetValue(&core->config, "threadedVideo");
+		const char* flushScanlineVal = mCoreConfigGetValue(&core->config, "threadedVideo.flushScanline");
+		char* savedThreadedVideo = threadedVideoVal ? strdup(threadedVideoVal) : nullptr;
+		char* savedFlushScanline = flushScanlineVal ? strdup(flushScanlineVal) : nullptr;
+
+		mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
+
+		struct mCore* sec = mCoreCreate(core->platform(core));
+		if (sec && sec->init(sec)) {
+			mCoreInitConfig(sec, RBGBA_PORT);
+			mCoreLoadForeignConfig(sec, &core->config);
+			if (savedThreadedVideo) {
+				mCoreConfigSetOverrideValue(&sec->config, "threadedVideo", savedThreadedVideo);
+			}
+			if (savedFlushScanline) {
+				mCoreConfigSetOverrideValue(&sec->config, "threadedVideo.flushScanline", savedFlushScanline);
+			}
+			mCoreConfigSetOverrideIntValue(&sec->config, "cheatAutosave", 0);
+
+			if (mCoreLoadFile(sec, romPath.c_str())) {
+				if (cliArgs) {
+					mArgumentsApplyFileLoads(cliArgs, sec);
+				}
+				struct mCheatDevice* secCheats = sec->cheatDevice(sec);
+				if (secCheats) {
+					secCheats->autosave = false;
+				}
+				sec->setVideoBuffer(sec, app.outputBuffer, app.outputBufferStride);
+				attachSolarSensor(app, sec);
+				sec->reset(sec);
+				app.secondary = sec;
+			} else {
+				mCoreConfigDeinit(&sec->config);
+				sec->deinit(sec);
+			}
+		} else if (sec) {
+			free(sec);
+		}
+		free(savedThreadedVideo);
+		free(savedFlushScanline);
+	}
+
+	attachSolarSensor(app, core);
+	attachPlayerToCore(app);
+
+	memset(&app.thread, 0, sizeof(app.thread));
+	app.thread.core = app.core;
+	app.thread.logger.logger = &app.logger.d;
+	app.thread.runAheadSecondary = app.secondary;
+
+	if (!mCoreThreadStart(&app.thread)) {
+		mSDLDetachPlayer(&app.events, &app.player);
+		cleanupSessionCores(app);
+		setErrorBanner(app, "Could not start emulation thread.");
+		return false;
+	}
+
+	app.baseFpsTarget = (app.thread.impl && app.thread.impl->sync.fpsTarget > 0.0f)
+	    ? app.thread.impl->sync.fpsTarget
+	    : 60.0f;
+
+	memset(&app.audio, 0, sizeof(app.audio));
+	app.audio.samples = app.core->opts.audioBuffers;
+	app.audio.sampleRate = 44100;
+	applyAudioVolume(app);
+	if (!mSDLInitAudio(&app.audio, &app.thread)) {
+		mCoreThreadEnd(&app.thread);
+		mCoreThreadJoin(&app.thread);
+		mSDLDetachPlayer(&app.events, &app.player);
+		cleanupSessionCores(app);
+		setErrorBanner(app, "Could not initialize SDL audio.");
+		return false;
+	}
+
+	if (!isBios && cliArgs && cliArgs->savestate) {
+		struct VFile* state = VFileOpen(cliArgs->savestate, O_RDONLY);
+		if (state) {
+			mCoreLoadStateNamed(app.core, state, SAVESTATE_RTC);
+			mCoreThreadRunAheadMarkDirty(&app.thread);
+			state->close(state);
+		}
+	}
+
+	mSDLSetScreensaverSuspendable(&app.events, app.core->opts.suspendScreensaver);
+	mSDLSuspendScreensaver(&app.events);
+
+	app.activeRomName = displayName;
+	app.activeRomPath = isBios ? std::string() : romPath;
+	app.activeSavePath.clear();
+	app.romPatched = false;
+	app.isBiosSession = isBios;
+	app.forceFrameRefresh = false;
+	app.lastStateSlot = 1;
+	app.fastForwardHeld = false;
+	app.fastForwardToggled = false;
+	app.rewindingHeld = false;
+	clearSavestateUndoBuffers(app);
+	clearAllAutofire(app);
+
+	std::string title = "rbGBA - " + app.activeRomName;
+	SDL_SetWindowTitle(app.window, title.c_str());
+
+	app.statusBanner.clear();
+	app.state = SESSION_RUNNING;
+	return true;
 }
 
 bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struct mArguments* cliArgs) {
@@ -293,102 +424,14 @@ bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struct mArgu
 		mArgumentsApplyFileLoads(cliArgs, core);
 	}
 
-	unsigned curW = 0, curH = 0;
-	core->currentVideoSize(core, &curW, &curH);
-	ensureVideoBuffers(app, curW, curH);
-
-	if (core->opts.runAheadFrames > 0) {
-		const char* threadedVideoVal = mCoreConfigGetValue(&core->config, "threadedVideo");
-		const char* flushScanlineVal = mCoreConfigGetValue(&core->config, "threadedVideo.flushScanline");
-		char* savedThreadedVideo = threadedVideoVal ? strdup(threadedVideoVal) : nullptr;
-		char* savedFlushScanline = flushScanlineVal ? strdup(flushScanlineVal) : nullptr;
-
-		mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
-
-		struct mCore* sec = mCoreCreate(core->platform(core));
-		if (sec && sec->init(sec)) {
-			mCoreInitConfig(sec, RBGBA_PORT);
-			mCoreLoadForeignConfig(sec, &core->config);
-			if (savedThreadedVideo) {
-				mCoreConfigSetOverrideValue(&sec->config, "threadedVideo", savedThreadedVideo);
-			}
-			if (savedFlushScanline) {
-				mCoreConfigSetOverrideValue(&sec->config, "threadedVideo.flushScanline", savedFlushScanline);
-			}
-			mCoreConfigSetOverrideIntValue(&sec->config, "cheatAutosave", 0);
-
-			if (mCoreLoadFile(sec, romPath.c_str())) {
-				if (cliArgs) {
-					mArgumentsApplyFileLoads(cliArgs, sec);
-				}
-				struct mCheatDevice* secCheats = sec->cheatDevice(sec);
-				if (secCheats) {
-					secCheats->autosave = false;
-				}
-				sec->setVideoBuffer(sec, app.outputBuffer, app.outputBufferStride);
-				sec->reset(sec);
-				app.secondary = sec;
-			} else {
-				mCoreConfigDeinit(&sec->config);
-				sec->deinit(sec);
-			}
-		} else if (sec) {
-			free(sec);
-		}
-		free(savedThreadedVideo);
-		free(savedFlushScanline);
-	}
-
-	attachPlayerToCore(app);
-
-	memset(&app.thread, 0, sizeof(app.thread));
-	app.thread.core = app.core;
-	app.thread.logger.logger = &app.logger.d;
-	app.thread.runAheadSecondary = app.secondary;
-
-	if (!mCoreThreadStart(&app.thread)) {
-		mSDLDetachPlayer(&app.events, &app.player);
-		cleanupSessionCores(app);
-		setErrorBanner(app, "Could not start emulation thread.");
+	if (!startPreparedSinglePlayerCore(app, core, basenameOf(romPath), romPath, false, cliArgs)) {
 		return false;
 	}
-
-	memset(&app.audio, 0, sizeof(app.audio));
-	app.audio.samples = app.core->opts.audioBuffers;
-	app.audio.sampleRate = 44100;
-	applyAudioVolume(app);
-	if (!mSDLInitAudio(&app.audio, &app.thread)) {
-		mCoreThreadEnd(&app.thread);
-		mCoreThreadJoin(&app.thread);
-		mSDLDetachPlayer(&app.events, &app.player);
-		cleanupSessionCores(app);
-		setErrorBanner(app, "Could not initialize SDL audio.");
-		return false;
-	}
-
-	if (cliArgs && cliArgs->savestate) {
-		struct VFile* state = VFileOpen(cliArgs->savestate, O_RDONLY);
-		if (state) {
-			mCoreLoadStateNamed(app.core, state, SAVESTATE_RTC);
-			mCoreThreadRunAheadMarkDirty(&app.thread);
-			state->close(state);
-		}
-	}
-
-	mSDLSetScreensaverSuspendable(&app.events, app.core->opts.suspendScreensaver);
-	mSDLSuspendScreensaver(&app.events);
 
 	app.settings.lastRom = romPath;
 	addRecentRom(app.settings, romPath);
 	saveAppConfig(app);
 	syncBuffersFromSettings(app);
-
-	app.activeRomName = basenameOf(romPath);
-	std::string title = "rbGBA - " + app.activeRomName;
-	SDL_SetWindowTitle(app.window, title.c_str());
-
-	app.statusBanner.clear();
-	app.state = SESSION_RUNNING;
 	return true;
 }
 
@@ -690,6 +733,10 @@ void finishNetplayHandshake(AppRuntime& app) {
 	mSDLSuspendScreensaver(&app.events);
 
 	app.activeRomName = basenameOf(app.npParams.localRom);
+	app.activeRomPath = app.npParams.localRom;
+	app.activeSavePath.clear();
+	app.romPatched = false;
+	app.isBiosSession = false;
 	char title[512];
 	snprintf(title, sizeof(title), "rbGBA - Netplay P%d/%d - %s",
 	         app.netplayCtx.localPlayer + 1,

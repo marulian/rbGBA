@@ -15,6 +15,9 @@
 #include <mgba/core/netplay.h>
 #include <mgba/core/thread.h>
 #include <mgba/feature/commandline.h>
+#ifdef M_CORE_GBA
+#include <mgba/gba/interface.h>
+#endif
 #include <mgba-util/threading.h>
 
 #include <SDL.h>
@@ -24,6 +27,7 @@
 #include <SDL_opengl.h>
 #endif
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <vector>
@@ -49,7 +53,8 @@ enum FileDialogKind {
 	DIALOG_CHEATS = 5,
 	DIALOG_SAVEGAME = 6,
 	DIALOG_PNG = 7,
-	DIALOG_ANY_FILE = 8
+	DIALOG_ANY_FILE = 8,
+	DIALOG_SHARKPORT = 9
 };
 
 enum FileDialogMode {
@@ -93,6 +98,13 @@ struct UiSettings {
 	bool showHud = true;
 	int volume = 100;
 	bool muted = false;
+	float fastForwardRatio = -1.0f; // -1.0f = Unbounded, else 2.0f..10.0f
+	bool rewindEnable = true;
+	int rewindBufferCapacity = 600;
+	int rewindBufferInterval = 1;
+	int autofireThreshold = 1;
+	bool autofireOnlyWhenHeld = false;
+	int solarLevel = 0;
 
 	// Netplay
 	int netplayMode = 0; // 0 = Host, 1 = Join
@@ -175,6 +187,45 @@ struct FileBrowserState {
 };
 #endif
 
+struct SavestateSlotPreview {
+	int status = 0; // 0 = empty, 1 = valid, 2 = corrupted
+	GLuint tex = 0;
+	int texW = 0;
+	int texH = 0;
+	std::string timestamp;
+};
+
+struct SavestatePickerState {
+	bool open = false;
+	bool requestPopup = false;
+	bool saveMode = false;
+	bool pausedByPicker = false;
+	SavestateSlotPreview slots[9];
+};
+
+struct RomInfoSnapshot {
+	std::string platform;
+	std::string title;
+	std::string code;
+	std::string maker;
+	int version = 0;
+	size_t romSize = 0;
+	std::string crc32;
+	std::string md5;
+	std::string sha1;
+	std::string romPath;
+	std::string savePath;
+	bool patched = false;
+};
+
+#ifdef M_CORE_GBA
+struct SolarSensorDriver {
+	struct GBALuminanceSource d;
+	std::atomic<uint8_t> value;
+	SolarSensorDriver() : d(), value(0xE9) {}
+};
+#endif
+
 struct AppRuntime {
 	SDL_Window* window = nullptr;
 	SDL_GLContext glCtx = nullptr;
@@ -219,6 +270,40 @@ struct AppRuntime {
 	bool handshakeOk = false;
 
 	std::string activeRomName;
+	std::string activeRomPath;
+	std::string activeSavePath;
+	bool romPatched = false;
+	bool isBiosSession = false;
+	bool forceFrameRefresh = false;
+
+	// Save states & visual picker
+	int lastStateSlot = 1;
+	struct VFile* backupLoadState = nullptr;
+	std::vector<uint8_t> backupSaveBytes;
+	int backupSaveSlot = 0;
+	std::string backupSavePath;
+	SavestatePickerState statePicker;
+
+	// ROM info & emulation windows/state
+	bool showRomInfoWindow = false;
+	RomInfoSnapshot romInfo;
+	bool showAutofireWindow = false;
+	bool autofireEnabled[GBA_KEY_MAX] = {};
+	int autofireCounter[GBA_KEY_MAX] = {};
+	uint16_t autofirePulseMask = 0;
+	bool fastForwardHeld = false;
+	bool fastForwardToggled = false;
+	float baseFpsTarget = 60.0f;
+	bool rewindingHeld = false;
+#ifdef M_CORE_GBA
+	SolarSensorDriver solarSensor;
+#endif
+
+	// Non-intrusive in-game OSD toast
+	std::string osdToast;
+	Uint32 osdToastUntilMs = 0;
+	bool osdToastIsError = false;
+
 	std::string statusBanner;
 	bool statusIsError = false;
 
@@ -281,10 +366,56 @@ void uploadGameFrame(AppRuntime& app);
 void syncPlayerJoystick(AppRuntime& app);
 void applyLiveKeysToSession(AppRuntime& app, uint16_t keys);
 void stopSession(AppRuntime& app, bool fromCoreExit);
+bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const std::string& displayName,
+                                   const std::string& romPath, bool isBios, struct mArguments* cliArgs);
 bool startSinglePlayer(AppRuntime& app, const std::string& romPath, struct mArguments* cliArgs);
 bool startNetplay(AppRuntime& app, const NetplayLaunchParams& params);
 void finishNetplayHandshake(AppRuntime& app);
 void handleCliAutoLaunch(AppRuntime& app, struct mArguments* args, struct mGraphicsOpts* gfx);
+
+// Save states & visual picker (ui-savestates.cpp)
+bool saveStateSlot(AppRuntime& app, int slot);
+bool loadStateSlot(AppRuntime& app, int slot);
+bool saveStateToFile(AppRuntime& app, const std::string& path);
+bool loadStateFromFile(AppRuntime& app, const std::string& path);
+bool undoLoadState(AppRuntime& app);
+bool undoSaveState(AppRuntime& app);
+bool canUndoLoadState(const AppRuntime& app);
+bool canUndoSaveState(const AppRuntime& app);
+void clearSavestateUndoBuffers(AppRuntime& app);
+void openSavestatePicker(AppRuntime& app, bool saveMode);
+void closeSavestatePicker(AppRuntime& app);
+void destroySavestatePickerTextures(AppRuntime& app);
+void renderSavestatePickerModal(AppRuntime& app);
+
+// Emulation, ROM & peripheral controls (ui-emulation.cpp)
+void showOsdToast(AppRuntime& app, const std::string& msg, bool isError = false, Uint32 durationMs = 2200);
+bool loadAlternateSaveFile(AppRuntime& app, const std::string& path, bool temporary);
+bool importSharkportFile(AppRuntime& app, const std::string& path);
+bool exportSharkportFile(AppRuntime& app, const std::string& path);
+bool loadPatchFile(AppRuntime& app, const std::string& path);
+bool startBiosSession(AppRuntime& app, const std::string& biosPathOverride);
+bool replaceRomFile(AppRuntime& app, const std::string& path);
+void yankGamePak(AppRuntime& app);
+void openRomInfoWindow(AppRuntime& app);
+void renderRomInfoWindow(AppRuntime& app);
+void frameAdvanceSession(AppRuntime& app);
+void applyFastForwardState(AppRuntime& app, bool flushAudio);
+void setFastForwardHeld(AppRuntime& app, bool held);
+void setFastForwardToggled(AppRuntime& app, bool toggled);
+void setFastForwardRatio(AppRuntime& app, float ratio);
+void setRewindingHeld(AppRuntime& app, bool held);
+bool rewindStepBack(AppRuntime& app, int states);
+void applyRewindSettings(AppRuntime& app);
+uint8_t solarLevelToRawLuminance(int level);
+void initSolarSensor(AppRuntime& app);
+void attachSolarSensor(AppRuntime& app, struct mCore* core);
+void setSolarLevel(AppRuntime& app, int level, bool notify = true);
+uint16_t computeAutofireKeys(uint16_t polledKeys, const bool enabled[GBA_KEY_MAX], uint16_t pulseMask, bool onlyWhenHeld);
+void tickAutofireFrame(AppRuntime& app);
+void clearAllAutofire(AppRuntime& app);
+bool hasAnyAutofireEnabled(const AppRuntime& app);
+void renderAutofireWindow(AppRuntime& app);
 
 // File pickers & On-Screen Keyboard (ui-dialogs.cpp)
 std::string ensureFileExtension(const std::string& path, FileDialogKind kind);
