@@ -309,27 +309,64 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 					saveAppConfig(app);
 					continue;
 				}
-				if ((mod & KMOD_CTRL) && sym == SDLK_m && app.fullscreen && app.state == SESSION_RUNNING) {
-					app.showMenuInFullscreen = !app.showMenuInFullscreen;
+				if ((mod & KMOD_CTRL) && !(mod & KMOD_ALT) && !(mod & KMOD_SHIFT) && sym == SDLK_m && app.state == SESSION_RUNNING) {
+					if (app.fullscreen) {
+						app.showMenuInFullscreen = !app.showMenuInFullscreen;
+					} else {
+						app.hideMenuBar = !app.hideMenuBar;
+						if (app.hideMenuBar) {
+							showOsdToast(app, "Menu hidden (press Ctrl+M to show)");
+						}
+					}
 					continue;
 				}
-				if (sym == SDLK_RETURN && (mod & KMOD_ALT)) {
+				if ((sym == SDLK_RETURN && (mod & KMOD_ALT)) ||
+				    ((mod & KMOD_CTRL) && !(mod & KMOD_ALT) && !(mod & KMOD_SHIFT) && sym == SDLK_f)) {
 					setWindowFullscreen(app, !app.fullscreen);
 					saveAppConfig(app);
 					continue;
 				}
 			}
 
-			if (ev.type == SDL_WINDOWEVENT &&
-			    (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST || ev.window.event == SDL_WINDOWEVENT_HIDDEN)) {
-				setFastForwardHeld(app, false);
-				setRewindingHeld(app, false);
+			if (ev.type == SDL_WINDOWEVENT) {
+				if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+					app.windowFocused = true;
+					applyAudioVolume(app);
+				} else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+					app.windowFocused = false;
+					setFastForwardHeld(app, false);
+					setRewindingHeld(app, false);
+					applyAudioVolume(app);
+				} else if (ev.window.event == SDL_WINDOWEVENT_MINIMIZED || ev.window.event == SDL_WINDOWEVENT_HIDDEN) {
+					app.windowMinimized = true;
+					setFastForwardHeld(app, false);
+					setRewindingHeld(app, false);
+					applyAudioVolume(app);
+				} else if (ev.window.event == SDL_WINDOWEVENT_RESTORED || ev.window.event == SDL_WINDOWEVENT_SHOWN) {
+					app.windowMinimized = false;
+					applyAudioVolume(app);
+				}
 			}
 
 			if (app.state == SESSION_RUNNING) {
 				bool uiBlockingGame = app.showControlsWindow || app.showRomInfoWindow || app.showAutofireWindow ||
-				                      app.statePicker.open || app.inputCapture.active ||
+				                      app.showLayerPlacementWindow || app.statePicker.open || app.inputCapture.active ||
 				                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+#ifdef USE_PNG
+				if (ev.type == SDL_KEYDOWN && !uiBlockingGame) {
+					SDL_Keycode sym = ev.key.keysym.sym;
+					Uint16 mod = ev.key.keysym.mod;
+					bool ctrl = (mod & KMOD_CTRL) != 0;
+					bool shift = (mod & KMOD_SHIFT) != 0;
+					bool alt = (mod & KMOD_ALT) != 0;
+					if (sym == SDLK_F12 && !ctrl && !alt && !shift && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_F12)) {
+						if (!ev.key.repeat) {
+							takeScreenshotAuto(app);
+						}
+						continue;
+					}
+				}
+#endif
 				if (ev.type == SDL_KEYUP && !app.isNetplay) {
 					SDL_Keycode sym = ev.key.keysym.sym;
 					if (sym == SDLK_TAB && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_TAB)) {
@@ -377,6 +414,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 							} else if (sym == SDLK_n) {
 								frameAdvanceSession(app);
 							} else if (sym == SDLK_r) {
+								app.hasPrevUploadFrame = false;
 								mCoreThreadReset(&app.thread);
 							} else if (sym == SDLK_b) {
 								rewindStepBack(app, 1);
@@ -417,8 +455,8 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 					SDL_Keycode sym = ev.key.keysym.sym;
 					bool ctrl = (ev.key.keysym.mod & KMOD_CTRL) != 0;
 					bool skipLegacy = (sym == SDLK_TAB || sym == SDLK_BACKQUOTE || sym == SDLK_BACKSLASH ||
-					                   (sym >= SDLK_F1 && sym <= SDLK_F11) ||
-					                   (ctrl && (sym == SDLK_p || sym == SDLK_n || sym == SDLK_r || sym == SDLK_b)));
+					                   (sym >= SDLK_F1 && sym <= SDLK_F12) ||
+					                   (ctrl && (sym == SDLK_f || sym == SDLK_p || sym == SDLK_n || sym == SDLK_r || sym == SDLK_b)));
 					if (!skipLegacy && !uiBlockingGame &&
 					    app.settings.input.sourceMode != rbgba::INPUT_SOURCE_CONTROLLER_ONLY &&
 					    !rbgba::isKeyBoundToGba(app.settings.input, sym)) {
@@ -464,7 +502,8 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 #endif
 
 		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.showRomInfoWindow ||
-		                          app.showAutofireWindow || app.statePicker.open || app.wasUiPopupOpen || app.showMenuInFullscreen;
+		                          app.showAutofireWindow || app.showLayerPlacementWindow || app.statePicker.open ||
+		                          app.wasUiPopupOpen || app.showMenuInFullscreen;
 		bool allowUiGamepadNav = allowUiKeyboardNav && !app.inputCapture.active;
 		if (allowUiKeyboardNav) {
 			io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -500,8 +539,9 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 
 		if (app.state == SESSION_RUNNING) {
 			bool uiBlockingGame = app.showControlsWindow || app.showRomInfoWindow || app.showAutofireWindow ||
-			                      app.statePicker.open || app.inputCapture.active || app.showMenuInFullscreen ||
-			                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+			                      app.showLayerPlacementWindow || app.statePicker.open || app.inputCapture.active ||
+			                      app.showMenuInFullscreen || io.WantTextInput ||
+			                      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 			if (uiBlockingGame) {
 				setFastForwardHeld(app, false);
 				setRewindingHeld(app, false);
@@ -514,7 +554,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 			applyLiveKeysToSession(app, keys);
 		}
 
-		if (!app.fullscreen || app.state != SESSION_RUNNING || app.showMenuInFullscreen) {
+		if (app.state != SESSION_RUNNING || (app.fullscreen ? app.showMenuInFullscreen : !app.hideMenuBar)) {
 			renderMainMenuBar(app);
 		}
 
@@ -535,6 +575,9 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		}
 		if (app.showAutofireWindow) {
 			renderAutofireWindow(app);
+		}
+		if (app.showLayerPlacementWindow) {
+			renderLayerPlacementWindow(app);
 		}
 		renderSavestatePickerModal(app);
 #ifndef _WIN32

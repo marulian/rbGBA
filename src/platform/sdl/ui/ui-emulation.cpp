@@ -57,6 +57,7 @@ bool loadAlternateSaveFile(AppRuntime& app, const std::string& path, bool tempor
 	}
 	app.activeSavePath = path;
 	mCoreThreadRunAheadMarkDirty(&app.thread);
+	app.hasPrevUploadFrame = false;
 	mCoreThreadContinue(&app.thread);
 
 	mCoreThreadReset(&app.thread);
@@ -300,6 +301,7 @@ bool replaceRomFile(AppRuntime& app, const std::string& path) {
 	app.activeRomName = basenameOf(path);
 	app.isBiosSession = false;
 	app.romPatched = false;
+	app.hasPrevUploadFrame = false;
 	std::string title = "rbGBA - " + app.activeRomName;
 	SDL_SetWindowTitle(app.window, title.c_str());
 	addRecentRom(app.settings, path);
@@ -335,6 +337,7 @@ void yankGamePak(AppRuntime& app) {
 		break;
 	}
 	mCoreThreadRunAheadMarkDirty(&app.thread);
+	app.hasPrevUploadFrame = false;
 	mCoreThreadContinue(&app.thread);
 	showOsdToast(app, "Game Pak yanked");
 }
@@ -517,11 +520,11 @@ void applyFastForwardState(AppRuntime& app, bool flushAudio) {
 			sync->fpsTarget = baseFps;
 			sync->audioWait = false;
 		}
-		sync->videoFrameWait = false;
+		mCoreSyncSetVideoSync(sync, false);
 	} else {
 		sync->fpsTarget = baseFps;
 		sync->audioWait = app.core->opts.audioSync;
-		sync->videoFrameWait = app.core->opts.videoSync;
+		mCoreSyncSetVideoSync(sync, app.core->opts.videoSync);
 		if (flushAudio) {
 			mCoreSyncLockAudio(sync);
 			struct mAudioBuffer* audioBuf = app.core->getAudioBuffer(app.core);
@@ -531,6 +534,7 @@ void applyFastForwardState(AppRuntime& app, bool flushAudio) {
 			mCoreSyncUnlockAudio(sync);
 		}
 	}
+	applyAudioVolume(app);
 }
 
 void setFastForwardHeld(AppRuntime& app, bool held) {
@@ -631,6 +635,7 @@ bool rewindStepBack(AppRuntime& app, int states) {
 	if (ok) {
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
+		app.hasPrevUploadFrame = false;
 		if (wasPaused) {
 			app.core->opts.rewindEnable = false;
 			app.thread.frameCallback = pauseAfterRewindStepCb;

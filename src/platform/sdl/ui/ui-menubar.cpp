@@ -333,10 +333,24 @@ void renderMainMenuBar(AppRuntime& app) {
 	}
 
 	if (ImGui::BeginMenu("Video")) {
-		bool fs = app.fullscreen;
-		if (ImGui::MenuItem("Fullscreen", "Alt+Enter", &fs)) {
-			setWindowFullscreen(app, fs);
-			saveAppConfig(app);
+		if (ImGui::BeginMenu("Frame Size")) {
+			for (int s = 1; s <= 8; ++s) {
+				char lbl[16];
+				snprintf(lbl, sizeof(lbl), "%dx", s);
+				if (ImGui::MenuItem(lbl, nullptr, !app.fullscreen && app.settings.windowScale == s)) {
+					applyFrameSize(app, s);
+				}
+			}
+			ImGui::Separator();
+			bool fs = app.fullscreen;
+			if (ImGui::MenuItem("Fullscreen", "Alt+Enter", &fs)) {
+				setWindowFullscreen(app, fs);
+				saveAppConfig(app);
+			}
+			if (ImGui::MenuItem("Lock Frame Size", nullptr, &app.settings.lockFrameSize)) {
+				saveAppConfig(app);
+			}
+			ImGui::EndMenu();
 		}
 		if (ImGui::MenuItem("Lock Aspect Ratio", nullptr, &app.settings.lockAspectRatio)) {
 			saveAppConfig(app);
@@ -344,8 +358,95 @@ void renderMainMenuBar(AppRuntime& app) {
 		if (ImGui::MenuItem("Integer Scaling", nullptr, &app.settings.integerScaling)) {
 			saveAppConfig(app);
 		}
+		if (ImGui::MenuItem("Interframe Blending", nullptr, &app.settings.interframeBlending)) {
+			app.hasPrevUploadFrame = false;
+			saveAppConfig(app);
+		}
 		if (ImGui::MenuItem("Bilinear Filtering", nullptr, &app.settings.linearFilter)) {
 			saveAppConfig(app);
+		}
+		if (ImGui::BeginMenu("Frameskip", !app.isNetplay)) {
+			for (int i = 0; i <= 10; ++i) {
+				char lbl[16];
+				snprintf(lbl, sizeof(lbl), "%d", i);
+				if (ImGui::MenuItem(lbl, nullptr, app.settings.frameskip == i)) {
+					setFrameskip(app, i);
+				}
+			}
+			ImGui::EndMenu();
+		}
+		if (ImGui::BeginMenu("FPS Target", !app.isNetplay)) {
+			static const int kFpsPresets[] = {15, 30, 45, 60, 90, 120, 240};
+			for (int fps : kFpsPresets) {
+				char lbl[16];
+				snprintf(lbl, sizeof(lbl), "%d", fps);
+				bool sel = (app.settings.fpsTarget > (float) fps - 0.05f &&
+				            app.settings.fpsTarget < (float) fps + 0.05f);
+				if (ImGui::MenuItem(lbl, nullptr, sel)) {
+					setFpsTarget(app, (float) fps);
+				}
+			}
+			ImGui::Separator();
+			bool selNative = (app.settings.fpsTarget > kNativeGbaFps - 0.05f &&
+			                  app.settings.fpsTarget < kNativeGbaFps + 0.05f);
+			if (ImGui::MenuItem("Native (59.7275)", nullptr, selNative)) {
+				setFpsTarget(app, kNativeGbaFps);
+			}
+			ImGui::EndMenu();
+		}
+
+#ifdef USE_PNG
+		ImGui::Separator();
+		if (ImGui::MenuItem("Take Screenshot", "F12", false, running)) {
+			takeScreenshotAuto(app);
+		}
+		if (ImGui::MenuItem("Save Screenshot As...", nullptr, false, running)) {
+			std::string defName = app.activeRomName.empty() ? "screenshot.png" : (app.activeRomName + ".png");
+			std::string initDir = app.settings.screenshotPath.empty() ? app.settings.lastRomDir : app.settings.screenshotPath;
+			requestSaveFile(app, DIALOG_PNG, initDir, defName, "Save Screenshot",
+			                [](AppRuntime& a, const std::string& picked) {
+				                takeScreenshotToFile(a, picked);
+			                });
+		}
+		if (ImGui::MenuItem("Screenshot Folder...")) {
+			std::string initDir = app.settings.screenshotPath.empty() ? app.settings.lastRomDir : app.settings.screenshotPath;
+			requestSelectFolder(app, initDir, "Select Screenshot Folder",
+			                    [](AppRuntime& a, const std::string& picked) {
+				                    setScreenshotDirectory(a, picked);
+			                    });
+		}
+		if (!app.settings.screenshotPath.empty() && ImGui::MenuItem("Use ROM Folder for Screenshots")) {
+			setScreenshotDirectory(app, std::string());
+		}
+#endif
+
+		ImGui::Separator();
+		if (ImGui::BeginMenu("Video Layers", running)) {
+			const struct mCoreChannelInfo* layers = nullptr;
+			size_t n = (app.core && app.core->listVideoLayers) ? app.core->listVideoLayers(app.core, &layers) : 0;
+			if (n == 0 || !layers) {
+				ImGui::MenuItem("(None)", nullptr, false, false);
+			} else {
+				for (size_t i = 0; i < n && i < (size_t) kMaxAvChannels; ++i) {
+					bool en = app.videoLayerEnabled[i];
+					if (ImGui::MenuItem(layers[i].visibleName ? layers[i].visibleName : "Layer", nullptr, &en)) {
+						setVideoLayerEnabled(app, i, en);
+					}
+				}
+				ImGui::Separator();
+				if (ImGui::MenuItem("Reset All Layers")) {
+					resetAllVideoLayers(app);
+				}
+			}
+			ImGui::EndMenu();
+		}
+		if (ImGui::MenuItem("Adjust Layer Placement...", nullptr, &app.showLayerPlacementWindow, running)) {
+		}
+
+		ImGui::Separator();
+		bool vsync = app.settings.videoSync;
+		if (ImGui::MenuItem("Video Sync", nullptr, &vsync, !app.isNetplay)) {
+			setVideoSync(app, vsync);
 		}
 		if (ImGui::MenuItem("Show HUD Overlay", "Ctrl+H", &app.settings.showHud)) {
 			saveAppConfig(app);
@@ -356,6 +457,20 @@ void renderMainMenuBar(AppRuntime& app) {
 		if (app.settings.showTouchControls &&
 		    ImGui::MenuItem("Auto-Hide Touch on Gamepad", nullptr, &app.settings.autoHideTouchWithGamepad)) {
 			saveAppConfig(app);
+		}
+		if (running) {
+			ImGui::Separator();
+			bool menuHidden = app.fullscreen ? !app.showMenuInFullscreen : app.hideMenuBar;
+			if (ImGui::MenuItem("Hide Menu Bar", "Ctrl+M", &menuHidden)) {
+				if (app.fullscreen) {
+					app.showMenuInFullscreen = !menuHidden;
+				} else {
+					app.hideMenuBar = menuHidden;
+					if (app.hideMenuBar) {
+						showOsdToast(app, "Menu hidden (press Ctrl+M to show)");
+					}
+				}
+			}
 		}
 		ImGui::EndMenu();
 	}
@@ -372,6 +487,43 @@ void renderMainMenuBar(AppRuntime& app) {
 		}
 		if (ImGui::IsItemDeactivatedAfterEdit()) {
 			saveAppConfig(app);
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("Mute During Fast Forward", nullptr, &app.settings.fastForwardMute)) {
+			applyAudioVolume(app);
+			saveAppConfig(app);
+		}
+		if (ImGui::MenuItem("Mute on Focus Lost", nullptr, &app.settings.muteOnFocusLost)) {
+			applyAudioVolume(app);
+			saveAppConfig(app);
+		}
+		if (ImGui::MenuItem("Mute on Minimize", nullptr, &app.settings.muteOnMinimize)) {
+			applyAudioVolume(app);
+			saveAppConfig(app);
+		}
+		bool async = app.settings.audioSync;
+		if (ImGui::MenuItem("Audio Sync", nullptr, &async, !app.isNetplay)) {
+			setAudioSync(app, async);
+		}
+		ImGui::Separator();
+		if (ImGui::BeginMenu("Audio Channels", running)) {
+			const struct mCoreChannelInfo* channels = nullptr;
+			size_t n = (app.core && app.core->listAudioChannels) ? app.core->listAudioChannels(app.core, &channels) : 0;
+			if (n == 0 || !channels) {
+				ImGui::MenuItem("(None)", nullptr, false, false);
+			} else {
+				for (size_t i = 0; i < n && i < (size_t) kMaxAvChannels; ++i) {
+					bool en = app.audioChannelEnabled[i];
+					if (ImGui::MenuItem(channels[i].visibleName ? channels[i].visibleName : "Channel", nullptr, &en)) {
+						setAudioChannelEnabled(app, i, en);
+					}
+				}
+				ImGui::Separator();
+				if (ImGui::MenuItem("Enable All Channels")) {
+					resetAllAudioChannels(app);
+				}
+			}
+			ImGui::EndMenu();
 		}
 		ImGui::EndMenu();
 	}

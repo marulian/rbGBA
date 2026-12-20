@@ -116,16 +116,22 @@ void renderGameView(AppRuntime& app) {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, app.settings.linearFilter ? GL_LINEAR : GL_NEAREST);
 
 		ImVec2 avail = ImGui::GetContentRegionAvail();
-		float drawW = avail.x;
-		float drawH = avail.y;
+		float maxW = avail.x;
+		float maxH = avail.y;
+		if (app.settings.lockFrameSize && app.settings.windowScale > 0) {
+			maxW = std::min(avail.x, (float) (app.texW * app.settings.windowScale));
+			maxH = std::min(avail.y, (float) (app.texH * app.settings.windowScale));
+		}
+		float drawW = maxW;
+		float drawH = maxH;
 		if (app.settings.integerScaling) {
-			int scaleX = std::max(1, (int) (avail.x / (float) app.texW));
-			int scaleY = std::max(1, (int) (avail.y / (float) app.texH));
+			int scaleX = std::max(1, (int) (maxW / (float) app.texW));
+			int scaleY = std::max(1, (int) (maxH / (float) app.texH));
 			int scale = std::min(scaleX, scaleY);
 			drawW = (float) (app.texW * scale);
 			drawH = (float) (app.texH * scale);
 		} else if (app.settings.lockAspectRatio) {
-			float scale = std::min(avail.x / (float) app.texW, avail.y / (float) app.texH);
+			float scale = std::min(maxW / (float) app.texW, maxH / (float) app.texH);
 			drawW = (float) app.texW * scale;
 			drawH = (float) app.texH * scale;
 		}
@@ -190,6 +196,10 @@ void renderGameView(AppRuntime& app) {
 				if (hasAnyAutofireEnabled(app)) {
 					ImGui::SameLine();
 					ImGui::TextColored(ImVec4(0.55f, 0.95f, 0.55f, 1.0f), "| AF");
+				}
+				if (app.settings.muted) {
+					ImGui::SameLine();
+					ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "| MUTE");
 				}
 			}
 		}

@@ -26,8 +26,12 @@ void applyAudioVolume(AppRuntime& app) {
 	} else if (vol > 0x100) {
 		vol = 0x100;
 	}
+	bool effectiveMute = app.settings.muted ||
+	                     (app.settings.fastForwardMute && !app.isNetplay && (app.fastForwardHeld || app.fastForwardToggled)) ||
+	                     (app.settings.muteOnFocusLost && !app.windowFocused) ||
+	                     (app.settings.muteOnMinimize && app.windowMinimized);
 	mSDLSetAudioVolume(&app.audio, vol);
-	mSDLSetAudioMuted(&app.audio, app.settings.muted);
+	mSDLSetAudioMuted(&app.audio, effectiveMute);
 }
 
 void ensureVideoBuffers(AppRuntime& app, unsigned w, unsigned h) {
@@ -39,11 +43,14 @@ void ensureVideoBuffers(AppRuntime& app, unsigned w, unsigned h) {
 	}
 	free(app.outputBuffer);
 	free(app.uploadBuffer);
+	free(app.prevUploadBuffer);
 	app.gameW = w;
 	app.gameH = h;
 	app.outputBufferStride = w;
 	app.outputBuffer = (mColor*) calloc((size_t) w * h, sizeof(mColor));
 	app.uploadBuffer = (uint32_t*) calloc((size_t) w * h, sizeof(uint32_t));
+	app.prevUploadBuffer = (uint32_t*) calloc((size_t) w * h, sizeof(uint32_t));
+	app.hasPrevUploadFrame = false;
 
 	if (app.core) {
 		if (app.state == SESSION_RUNNING && app.thread.impl) {
@@ -76,21 +83,28 @@ void uploadGameFrame(AppRuntime& app) {
 	}
 	const size_t w = app.gameW;
 	const size_t h = app.gameH;
+	bool blend = app.settings.interframeBlending && app.prevUploadBuffer && app.hasPrevUploadFrame;
 	for (size_t y = 0; y < h; ++y) {
 		const mColor* src = app.outputBuffer + y * app.outputBufferStride;
 		uint32_t* dst = app.uploadBuffer + y * w;
+		uint32_t* prev = app.prevUploadBuffer ? (app.prevUploadBuffer + y * w) : nullptr;
 		for (size_t x = 0; x < w; ++x) {
 #ifdef COLOR_16_BIT
 			uint32_t c = src[x];
 			uint32_t r = M_R8(c);
 			uint32_t g = M_G8(c);
 			uint32_t b = M_B8(c);
-			dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
+			uint32_t cur = 0xFF000000u | (b << 16) | (g << 8) | r;
 #else
-			dst[x] = (uint32_t) src[x] | 0xFF000000u;
+			uint32_t cur = (uint32_t) src[x] | 0xFF000000u;
 #endif
+			dst[x] = blend ? blendRgbaPixel(cur, prev[x]) : cur;
+			if (prev) {
+				prev[x] = cur;
+			}
 		}
 	}
+	app.hasPrevUploadFrame = true;
 	glBindTexture(GL_TEXTURE_2D, app.gameTex);
 	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei) w, (GLsizei) h, GL_RGBA, GL_UNSIGNED_BYTE, app.uploadBuffer);
 }
@@ -177,6 +191,9 @@ static void cleanupSessionCores(AppRuntime& app) {
 	app.outputBuffer = nullptr;
 	free(app.uploadBuffer);
 	app.uploadBuffer = nullptr;
+	free(app.prevUploadBuffer);
+	app.prevUploadBuffer = nullptr;
+	app.hasPrevUploadFrame = false;
 	app.outputBufferStride = 0;
 	app.gameW = 0;
 	app.gameH = 0;
@@ -242,8 +259,12 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	closeSavestatePicker(app);
 	destroySavestatePickerTextures(app);
 	clearAllAutofire(app);
+	resetAvChannelStates(app);
 	app.showRomInfoWindow = false;
 	app.showAutofireWindow = false;
+	app.showLayerPlacementWindow = false;
+	app.hideMenuBar = false;
+	app.hasPrevUploadFrame = false;
 	app.isNetplay = false;
 	app.state = SESSION_IDLE;
 	app.activeRomName.clear();
@@ -251,6 +272,9 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	app.activeSavePath.clear();
 	app.romPatched = false;
 	app.isBiosSession = false;
+	resetAvChannelStates(app);
+	app.hideMenuBar = false;
+	app.hasPrevUploadFrame = false;
 	app.forceFrameRefresh = false;
 	app.fastForwardHeld = false;
 	app.fastForwardToggled = false;
@@ -261,6 +285,15 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	app.lastAppliedKeys = 0;
 	app.hasAppliedKeys = false;
 	SDL_SetWindowTitle(app.window, "rbGBA");
+#ifndef __ANDROID__
+	if (app.window && !app.fullscreen) {
+		int curW = 0, curH = 0;
+		SDL_GetWindowSize(app.window, &curW, &curH);
+		if (curW >= 640 && curH >= 440) {
+			SDL_SetWindowMinimumSize(app.window, 640, 440);
+		}
+	}
+#endif
 }
 
 bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const std::string& displayName,
@@ -288,6 +321,7 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 				mCoreConfigSetOverrideValue(&sec->config, "threadedVideo.flushScanline", savedFlushScanline);
 			}
 			mCoreConfigSetOverrideIntValue(&sec->config, "cheatAutosave", 0);
+			mCoreConfigSetOverrideIntValue(&sec->config, "frameskip", 0);
 
 			if (mCoreLoadFile(sec, romPath.c_str())) {
 				if (cliArgs) {
@@ -368,9 +402,17 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 	app.rewindingHeld = false;
 	clearSavestateUndoBuffers(app);
 	clearAllAutofire(app);
+	resetAvChannelStates(app);
+	app.hideMenuBar = false;
+	app.hasPrevUploadFrame = false;
 
 	std::string title = "rbGBA - " + app.activeRomName;
 	SDL_SetWindowTitle(app.window, title.c_str());
+#ifndef __ANDROID__
+	if (app.window && !app.fullscreen) {
+		SDL_SetWindowMinimumSize(app.window, 240, 180);
+	}
+#endif
 
 	app.statusBanner.clear();
 	app.state = SESSION_RUNNING;
@@ -737,6 +779,9 @@ void finishNetplayHandshake(AppRuntime& app) {
 	app.activeSavePath.clear();
 	app.romPatched = false;
 	app.isBiosSession = false;
+	resetAvChannelStates(app);
+	app.hideMenuBar = false;
+	app.hasPrevUploadFrame = false;
 	char title[512];
 	snprintf(title, sizeof(title), "rbGBA - Netplay P%d/%d - %s",
 	         app.netplayCtx.localPlayer + 1,
@@ -770,7 +815,7 @@ void handleCliAutoLaunch(AppRuntime& app, struct mArguments* args, struct mGraph
 
 	if (gfx) {
 		if (gfx->multiplier > 0) {
-			app.settings.windowScale = std::max(1, std::min(6, gfx->multiplier));
+			app.settings.windowScale = std::max(1, std::min(8, gfx->multiplier));
 		}
 		if (gfx->fullscreen) {
 			setWindowFullscreen(app, true);

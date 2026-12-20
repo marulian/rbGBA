@@ -202,6 +202,7 @@ static void renderSettingsTab(AppRuntime& app) {
 	ImGui::TextUnformatted("Display");
 	ImGui::Checkbox("Lock Aspect Ratio", &app.settings.lockAspectRatio);
 	ImGui::Checkbox("Integer Scaling", &app.settings.integerScaling);
+	ImGui::Checkbox("Interframe Blending", &app.settings.interframeBlending);
 	ImGui::Checkbox("Bilinear Filtering (Linear vs Nearest)", &app.settings.linearFilter);
 	ImGui::Checkbox("Show In-Game HUD Overlay (Ctrl+H)", &app.settings.showHud);
 	ImGui::Checkbox("On-Screen Touch Controls", &app.settings.showTouchControls);
@@ -216,6 +217,7 @@ static void renderSettingsTab(AppRuntime& app) {
 	if (ImGui::Checkbox("Mute Audio", &app.settings.muted)) {
 		applyAudioVolume(app);
 	}
+	ImGui::Checkbox("Mute During Fast Forward", &app.settings.fastForwardMute);
 	if (ImGui::SliderInt("Volume", &app.settings.volume, 0, 100, "%d%%")) {
 		applyAudioVolume(app);
 	}
@@ -231,7 +233,7 @@ static void renderSettingsTab(AppRuntime& app) {
 		std::string s1 = rbgba::formatBindingLabel(app.settings.input.bindings[k][1], activeCtrl);
 		ImGui::BulletText("%s: %s  |  %s", rbgba::gbaKeyDisplayName(k), s0.c_str(), s1.c_str());
 	}
-	ImGui::TextDisabled("Hotkeys: Alt+Enter (Fullscreen) | Ctrl+H (HUD) | F1-F9 (States) | Tab (FF) | ` (Rewind)");
+	ImGui::TextDisabled("Hotkeys: Alt+Enter (Fullscreen) | Ctrl+H (HUD) | Ctrl+M (Menu) | F12 (Screenshot) | Tab (FF)");
 	ImGui::Spacing();
 	if (ImGui::Button("Configure Controls...", ImVec2(200, 32))) {
 		app.showControlsWindow = true;

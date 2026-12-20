@@ -134,6 +134,7 @@ bool loadStateSlot(AppRuntime& app, int slot) {
 		app.lastStateSlot = slot;
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
+		app.hasPrevUploadFrame = false;
 	} else if (snap) {
 		snap->close(snap);
 	}
@@ -192,6 +193,7 @@ bool loadStateFromFile(AppRuntime& app, const std::string& path) {
 		commitUndoLoadSnapshot(app, snap);
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
+		app.hasPrevUploadFrame = false;
 	} else if (snap) {
 		snap->close(snap);
 	}
@@ -219,6 +221,7 @@ bool undoLoadState(AppRuntime& app) {
 	if (ok) {
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
+		app.hasPrevUploadFrame = false;
 	}
 	mCoreThreadContinue(&app.thread);
 
