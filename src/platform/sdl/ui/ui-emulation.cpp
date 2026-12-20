@@ -185,6 +185,17 @@ bool startBiosSession(AppRuntime& app, const std::string& biosPathOverride) {
 		return false;
 	}
 
+	if (!GBAIsBIOS(vf)) {
+		vf->close(vf);
+		if (app.state == SESSION_RUNNING) {
+			showOsdToast(app, "Invalid GBA BIOS file: " + basenameOf(biosPath), true);
+		} else {
+			setErrorBanner(app, "Invalid GBA BIOS file: " + biosPath);
+		}
+		return false;
+	}
+	vf->seek(vf, 0, SEEK_SET);
+
 	if (app.state == SESSION_RUNNING) {
 		stopSession(app, false);
 	}
@@ -210,11 +221,22 @@ bool startBiosSession(AppRuntime& app, const std::string& biosPathOverride) {
 	applyAppConfigToCore(app, core, nullptr);
 	mCoreConfigSetOverrideIntValue(&core->config, "useBios", 1);
 	mCoreConfigSetOverrideIntValue(&core->config, "skipBios", 0);
-	core->loadBIOS(core, vf, 0);
+	if (!core->loadBIOS(core, vf, 0)) {
+		vf->close(vf);
+		mInputMapDeinit(&core->inputMap);
+		mCoreConfigDeinit(&core->config);
+		core->deinit(core);
+		app.core = nullptr;
+		setErrorBanner(app, "Failed to load GBA BIOS file.");
+		return false;
+	}
 
 	std::string dir = dirnameOf(biosPath);
 	if (!dir.empty()) {
-		mDirectorySetAttachBase(&core->dirs, VDirOpen(dir.c_str()));
+		struct VDir* baseDir = VDirOpen(dir.c_str());
+		if (baseDir) {
+			mDirectorySetAttachBase(&core->dirs, baseDir);
+		}
 	}
 	std::string base = basenameOf(biosPath);
 	size_t dot = base.find_last_of('.');
@@ -241,6 +263,19 @@ bool startBiosSession(AppRuntime& app, const std::string& biosPathOverride) {
 
 bool replaceRomFile(AppRuntime& app, const std::string& path) {
 	if (app.state != SESSION_RUNNING || !app.core || app.isNetplay || !app.thread.impl || path.empty()) {
+		return false;
+	}
+
+	enum mPlatform curPlat = app.core->platform(app.core);
+	struct mCore* probe = mCoreFind(path.c_str());
+	if (!probe) {
+		showOsdToast(app, "Invalid ROM file: " + basenameOf(path), true);
+		return false;
+	}
+	enum mPlatform newPlat = probe->platform(probe);
+	free(probe);
+	if (newPlat != curPlat) {
+		showOsdToast(app, "Replacement ROM must match current platform", true);
 		return false;
 	}
 
@@ -572,6 +607,12 @@ void setRewindingHeld(AppRuntime& app, bool held) {
 	mCoreThreadSetRewinding(&app.thread, held);
 }
 
+static void pauseAfterRewindStepCb(struct mCoreThread* ctx) {
+	ctx->frameCallback = nullptr;
+	ctx->core->opts.rewindEnable = true;
+	mCoreThreadPauseFromThread(ctx);
+}
+
 bool rewindStepBack(AppRuntime& app, int states) {
 	if (app.state != SESSION_RUNNING || !app.core || app.isNetplay || !app.thread.impl) {
 		return false;
@@ -580,14 +621,25 @@ bool rewindStepBack(AppRuntime& app, int states) {
 		showOsdToast(app, "Rewind is disabled", true);
 		return false;
 	}
+	bool wasPaused = mCoreThreadIsPaused(&app.thread);
+	if (wasPaused) {
+		mCoreThreadPause(&app.thread);
+	}
 	unsigned count = (states > 0) ? (unsigned) states : (unsigned) INT_MAX;
 	mCoreThreadInterrupt(&app.thread);
 	bool ok = mCoreRewindRestore(&app.thread.impl->rewind, app.core, count);
 	if (ok) {
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
+		if (wasPaused) {
+			app.core->opts.rewindEnable = false;
+			app.thread.frameCallback = pauseAfterRewindStepCb;
+		}
 	}
 	mCoreThreadContinue(&app.thread);
+	if (ok && wasPaused) {
+		mCoreThreadUnpause(&app.thread);
+	}
 
 	if (!ok) {
 		showOsdToast(app, "Rewind buffer empty", true);
@@ -604,10 +656,12 @@ void applyRewindSettings(AppRuntime& app) {
 	app.settings.rewindBufferInterval = std::max(1, std::min(60, app.settings.rewindBufferInterval));
 	saveAppConfig(app);
 	if (app.state == SESSION_RUNNING && app.core && app.thread.impl && !app.isNetplay) {
+		setRewindingHeld(app, false);
 		mCoreThreadInterrupt(&app.thread);
 		app.core->opts.rewindEnable = app.settings.rewindEnable;
 		app.core->opts.rewindBufferCapacity = app.settings.rewindBufferCapacity;
 		app.core->opts.rewindBufferInterval = app.settings.rewindBufferInterval;
+		mCoreRewindContextDeinit(&app.thread.impl->rewind);
 		mCoreThreadRewindParamsChanged(&app.thread);
 		mCoreThreadContinue(&app.thread);
 	}
@@ -629,13 +683,12 @@ uint8_t solarLevelToRawLuminance(int level) {
 
 #ifdef M_CORE_GBA
 static void solarSampleCb(struct GBALuminanceSource* context) {
-	SolarSensorDriver* drv = (SolarSensorDriver*) context;
-	drv->value = (uint8_t) (0xFF - solarLevelToRawLuminance(drv->level));
+	(void) context;
 }
 
 static uint8_t solarReadCb(struct GBALuminanceSource* context) {
 	SolarSensorDriver* drv = (SolarSensorDriver*) context;
-	return drv->value;
+	return drv->value.load(std::memory_order_relaxed);
 }
 #endif
 
@@ -643,8 +696,8 @@ void initSolarSensor(AppRuntime& app) {
 #ifdef M_CORE_GBA
 	app.solarSensor.d.sample = solarSampleCb;
 	app.solarSensor.d.readLuminance = solarReadCb;
-	app.solarSensor.level = std::max(0, std::min(10, app.settings.solarLevel));
-	app.solarSensor.value = (uint8_t) (0xFF - solarLevelToRawLuminance(app.solarSensor.level));
+	int clamped = std::max(0, std::min(10, app.settings.solarLevel));
+	app.solarSensor.value.store((uint8_t) (0xFF - solarLevelToRawLuminance(clamped)), std::memory_order_relaxed);
 #else
 	(void) app;
 #endif
@@ -665,9 +718,11 @@ void setSolarLevel(AppRuntime& app, int level, bool notify) {
 	int clamped = std::max(0, std::min(10, level));
 	app.settings.solarLevel = clamped;
 #ifdef M_CORE_GBA
-	app.solarSensor.level = clamped;
-	app.solarSensor.value = (uint8_t) (0xFF - solarLevelToRawLuminance(clamped));
+	app.solarSensor.value.store((uint8_t) (0xFF - solarLevelToRawLuminance(clamped)), std::memory_order_relaxed);
 #endif
+	if (app.state == SESSION_RUNNING && app.thread.impl && !app.isNetplay) {
+		mCoreThreadRunAheadMarkDirty(&app.thread);
+	}
 	saveAppConfig(app);
 	if (notify && app.state == SESSION_RUNNING) {
 		char msg[48];

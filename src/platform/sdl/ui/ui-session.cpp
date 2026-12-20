@@ -733,6 +733,10 @@ void finishNetplayHandshake(AppRuntime& app) {
 	mSDLSuspendScreensaver(&app.events);
 
 	app.activeRomName = basenameOf(app.npParams.localRom);
+	app.activeRomPath = app.npParams.localRom;
+	app.activeSavePath.clear();
+	app.romPatched = false;
+	app.isBiosSession = false;
 	char title[512];
 	snprintf(title, sizeof(title), "rbGBA - Netplay P%d/%d - %s",
 	         app.netplayCtx.localPlayer + 1,

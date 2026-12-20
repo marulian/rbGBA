@@ -309,11 +309,6 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 					saveAppConfig(app);
 					continue;
 				}
-				if (sym == SDLK_F1 && app.fullscreen && app.state != SESSION_RUNNING &&
-				    !rbgba::isKeyBoundToGba(app.settings.input, SDLK_F1)) {
-					app.showMenuInFullscreen = !app.showMenuInFullscreen;
-					continue;
-				}
 				if ((mod & KMOD_CTRL) && sym == SDLK_m && app.fullscreen && app.state == SESSION_RUNNING) {
 					app.showMenuInFullscreen = !app.showMenuInFullscreen;
 					continue;
@@ -369,44 +364,50 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 							setRewindingHeld(app, true);
 						}
 						handledHotkey = true;
-					} else if (!ev.key.repeat) {
-						if (sym == SDLK_BACKSLASH && !ctrl && !alt && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_BACKSLASH)) {
+					} else if (sym == SDLK_BACKSLASH && !ctrl && !alt && !rbgba::isKeyBoundToGba(app.settings.input, SDLK_BACKSLASH)) {
+						if (!ev.key.repeat) {
 							frameAdvanceSession(app);
-							handledHotkey = true;
-						} else if (ctrl && !alt) {
+						}
+						handledHotkey = true;
+					} else if (ctrl && !alt &&
+					           (sym == SDLK_p || sym == SDLK_n || sym == SDLK_r || sym == SDLK_b)) {
+						if (!ev.key.repeat) {
 							if (sym == SDLK_p) {
 								mCoreThreadTogglePause(&app.thread);
-								handledHotkey = true;
 							} else if (sym == SDLK_n) {
 								frameAdvanceSession(app);
-								handledHotkey = true;
 							} else if (sym == SDLK_r) {
 								mCoreThreadReset(&app.thread);
-								handledHotkey = true;
 							} else if (sym == SDLK_b) {
 								rewindStepBack(app, 1);
-								handledHotkey = true;
 							}
-						} else if (!ctrl && !alt && sym == SDLK_F10) {
+						}
+						handledHotkey = true;
+					} else if (!ctrl && !alt && sym == SDLK_F10) {
+						if (!ev.key.repeat) {
 							openSavestatePicker(app, shift);
-							handledHotkey = true;
-						} else if (!ctrl && !alt && sym == SDLK_F11) {
+						}
+						handledHotkey = true;
+					} else if (!ctrl && !alt && sym == SDLK_F11) {
+						if (!ev.key.repeat) {
 							if (shift) {
 								undoSaveState(app);
 							} else {
 								undoLoadState(app);
 							}
-							handledHotkey = true;
-						} else if (!ctrl && !alt && sym >= SDLK_F1 && sym <= SDLK_F9 &&
-						           (shift || !rbgba::isKeyBoundToGba(app.settings.input, sym))) {
+						}
+						handledHotkey = true;
+					} else if (!ctrl && !alt && sym >= SDLK_F1 && sym <= SDLK_F9 &&
+					           (shift || !rbgba::isKeyBoundToGba(app.settings.input, sym))) {
+						if (!ev.key.repeat) {
 							int slot = (int) (sym - SDLK_F1 + 1);
 							if (shift) {
 								saveStateSlot(app, slot);
 							} else {
 								loadStateSlot(app, slot);
 							}
-							handledHotkey = true;
 						}
+						handledHotkey = true;
 					}
 					if (handledHotkey) {
 						continue;
@@ -414,8 +415,10 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				}
 				if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
 					SDL_Keycode sym = ev.key.keysym.sym;
+					bool ctrl = (ev.key.keysym.mod & KMOD_CTRL) != 0;
 					bool skipLegacy = (sym == SDLK_TAB || sym == SDLK_BACKQUOTE || sym == SDLK_BACKSLASH ||
-					                   (sym >= SDLK_F1 && sym <= SDLK_F11));
+					                   (sym >= SDLK_F1 && sym <= SDLK_F11) ||
+					                   (ctrl && (sym == SDLK_p || sym == SDLK_n || sym == SDLK_r || sym == SDLK_b)));
 					if (!skipLegacy && !uiBlockingGame &&
 					    app.settings.input.sourceMode != rbgba::INPUT_SOURCE_CONTROLLER_ONLY &&
 					    !rbgba::isKeyBoundToGba(app.settings.input, sym)) {

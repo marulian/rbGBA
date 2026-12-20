@@ -23,39 +23,44 @@ namespace ui {
 static const int kSaveStateFlags = SAVESTATE_ALL;
 static const int kLoadStateFlags = SAVESTATE_SCREENSHOT | SAVESTATE_SAVEDATA | SAVESTATE_CHEATS | SAVESTATE_RTC;
 
-static void snapshotUndoLoad(AppRuntime& app) {
+static struct VFile* createUndoLoadSnapshot(struct mCore* core) {
+	struct VFile* vf = VFileMemChunk(nullptr, 0);
+	if (!vf) {
+		return nullptr;
+	}
+	if (!mCoreSaveStateNamed(core, vf, kSaveStateFlags)) {
+		vf->close(vf);
+		return nullptr;
+	}
+	return vf;
+}
+
+static void commitUndoLoadSnapshot(AppRuntime& app, struct VFile* snap) {
 	if (app.backupLoadState) {
 		app.backupLoadState->close(app.backupLoadState);
 		app.backupLoadState = nullptr;
 	}
-	app.backupLoadState = VFileMemChunk(nullptr, 0);
-	if (app.backupLoadState) {
-		if (!mCoreSaveStateNamed(app.core, app.backupLoadState, kSaveStateFlags)) {
-			app.backupLoadState->close(app.backupLoadState);
-			app.backupLoadState = nullptr;
-		}
-	}
+	app.backupLoadState = snap;
 }
 
-static void snapshotUndoSaveFromVf(AppRuntime& app, struct VFile* vf, int slot, const std::string& path) {
-	app.backupSaveBytes.clear();
-	app.backupSaveSlot = 0;
-	app.backupSavePath.clear();
+static bool readAllAndClose(struct VFile* vf, std::vector<uint8_t>& out) {
+	out.clear();
 	if (!vf) {
-		return;
+		return false;
 	}
+	bool ok = false;
 	ssize_t sz = vf->size(vf);
 	if (sz > 0) {
-		app.backupSaveBytes.resize((size_t) sz);
-		ssize_t rd = vf->read(vf, app.backupSaveBytes.data(), (size_t) sz);
+		out.resize((size_t) sz);
+		ssize_t rd = vf->read(vf, out.data(), (size_t) sz);
 		if (rd == sz) {
-			app.backupSaveSlot = slot;
-			app.backupSavePath = path;
+			ok = true;
 		} else {
-			app.backupSaveBytes.clear();
+			out.clear();
 		}
 	}
 	vf->close(vf);
+	return ok;
 }
 
 void clearSavestateUndoBuffers(AppRuntime& app) {
@@ -84,12 +89,19 @@ bool saveStateSlot(AppRuntime& app, int slot) {
 	if (slot < 1 || slot > 9) {
 		return false;
 	}
-	app.lastStateSlot = slot;
 
+	std::vector<uint8_t> prevBytes;
 	mCoreThreadInterrupt(&app.thread);
-	snapshotUndoSaveFromVf(app, mCoreGetState(app.core, slot, false), slot, std::string());
+	readAllAndClose(mCoreGetState(app.core, slot, false), prevBytes);
 	bool ok = mCoreSaveState(app.core, slot, kSaveStateFlags);
 	mCoreThreadContinue(&app.thread);
+
+	if (ok) {
+		app.lastStateSlot = slot;
+		app.backupSaveBytes.swap(prevBytes);
+		app.backupSaveSlot = app.backupSaveBytes.empty() ? 0 : slot;
+		app.backupSavePath.clear();
+	}
 
 	char msg[64];
 	snprintf(msg, sizeof(msg), ok ? "Saved state slot %d" : "Failed to save state slot %d", slot);
@@ -104,20 +116,34 @@ bool loadStateSlot(AppRuntime& app, int slot) {
 	if (slot < 1 || slot > 9) {
 		return false;
 	}
-	app.lastStateSlot = slot;
-	mCoreThreadClearCrashed(&app.thread);
 
 	mCoreThreadInterrupt(&app.thread);
-	snapshotUndoLoad(app);
-	bool ok = mCoreLoadState(app.core, slot, kLoadStateFlags);
+	struct VFile* stateVf = mCoreGetState(app.core, slot, false);
+	if (!stateVf) {
+		mCoreThreadContinue(&app.thread);
+		char msg[64];
+		snprintf(msg, sizeof(msg), "No save state in slot %d", slot);
+		showOsdToast(app, msg, true);
+		return false;
+	}
+	struct VFile* snap = createUndoLoadSnapshot(app.core);
+	bool ok = mCoreLoadStateNamed(app.core, stateVf, kLoadStateFlags);
+	stateVf->close(stateVf);
 	if (ok) {
+		commitUndoLoadSnapshot(app, snap);
+		app.lastStateSlot = slot;
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
+	} else if (snap) {
+		snap->close(snap);
 	}
 	mCoreThreadContinue(&app.thread);
+	if (ok) {
+		mCoreThreadClearCrashed(&app.thread);
+	}
 
 	char msg[64];
-	snprintf(msg, sizeof(msg), ok ? "Loaded state slot %d" : "No save state in slot %d", slot);
+	snprintf(msg, sizeof(msg), ok ? "Loaded state slot %d" : "Failed to load state slot %d", slot);
 	showOsdToast(app, msg, !ok);
 	return ok;
 }
@@ -127,8 +153,9 @@ bool saveStateToFile(AppRuntime& app, const std::string& path) {
 		return false;
 	}
 
+	std::vector<uint8_t> prevBytes;
 	mCoreThreadInterrupt(&app.thread);
-	snapshotUndoSaveFromVf(app, VFileOpen(path.c_str(), O_RDONLY), 0, path);
+	readAllAndClose(VFileOpen(path.c_str(), O_RDONLY), prevBytes);
 	struct VFile* vf = VFileOpen(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
 	bool ok = false;
 	if (vf) {
@@ -136,6 +163,12 @@ bool saveStateToFile(AppRuntime& app, const std::string& path) {
 		vf->close(vf);
 	}
 	mCoreThreadContinue(&app.thread);
+
+	if (ok) {
+		app.backupSaveBytes.swap(prevBytes);
+		app.backupSaveSlot = 0;
+		app.backupSavePath = app.backupSaveBytes.empty() ? std::string() : path;
+	}
 
 	showOsdToast(app, ok ? ("Saved state: " + basenameOf(path)) : ("Failed to save state: " + basenameOf(path)), !ok);
 	return ok;
@@ -150,17 +183,22 @@ bool loadStateFromFile(AppRuntime& app, const std::string& path) {
 		showOsdToast(app, "Failed to open state file: " + basenameOf(path), true);
 		return false;
 	}
-	mCoreThreadClearCrashed(&app.thread);
 
 	mCoreThreadInterrupt(&app.thread);
-	snapshotUndoLoad(app);
+	struct VFile* snap = createUndoLoadSnapshot(app.core);
 	bool ok = mCoreLoadStateNamed(app.core, vf, kLoadStateFlags);
 	vf->close(vf);
 	if (ok) {
+		commitUndoLoadSnapshot(app, snap);
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
+	} else if (snap) {
+		snap->close(snap);
 	}
 	mCoreThreadContinue(&app.thread);
+	if (ok) {
+		mCoreThreadClearCrashed(&app.thread);
+	}
 
 	showOsdToast(app, ok ? ("Loaded state: " + basenameOf(path)) : ("Invalid state file: " + basenameOf(path)), !ok);
 	return ok;
@@ -299,7 +337,8 @@ static void populateSavestatePickerSlots(AppRuntime& app) {
 					h = wh[1];
 				}
 			}
-			if (item.size >= (int32_t) (w * h * sizeof(mColor))) {
+			if (item.size > 0 && w <= 0x4000 && h <= 0x4000 &&
+			    (size_t) item.size >= (size_t) w * (size_t) h * sizeof(mColor)) {
 				extracted[i].w = (int) w;
 				extracted[i].h = (int) h;
 				extracted[i].rgba.resize((size_t) w * h);
@@ -383,9 +422,11 @@ void closeSavestatePicker(AppRuntime& app) {
 void renderSavestatePickerModal(AppRuntime& app) {
 	SavestatePickerState& sp = app.statePicker;
 	const char* title = sp.saveMode ? "Save State (Select Slot)" : "Load State (Select Slot)";
+	bool justOpened = false;
 	if (sp.requestPopup) {
 		ImGui::OpenPopup(title);
 		sp.requestPopup = false;
+		justOpened = true;
 	}
 	if (!sp.open) {
 		return;
@@ -401,7 +442,7 @@ void renderSavestatePickerModal(AppRuntime& app) {
 	if (ImGui::BeginPopupModal(title, &modalOpen, ImGuiWindowFlags_NoCollapse)) {
 		int triggeredSlot = 0;
 
-		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+		if (!modalOpen || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
 			closeSavestatePicker(app);
 			ImGui::CloseCurrentPopup();
 			ImGui::EndPopup();
@@ -509,17 +550,17 @@ void renderSavestatePickerModal(AppRuntime& app) {
 
 		if (triggeredSlot >= 1 && triggeredSlot <= 9) {
 			bool saveMode = sp.saveMode;
-			closeSavestatePicker(app);
-			ImGui::CloseCurrentPopup();
 			if (saveMode) {
 				saveStateSlot(app, triggeredSlot);
 			} else {
 				loadStateSlot(app, triggeredSlot);
 			}
+			closeSavestatePicker(app);
+			ImGui::CloseCurrentPopup();
 		}
 
 		ImGui::EndPopup();
-	} else if (!modalOpen) {
+	} else if (sp.open && !justOpened) {
 		closeSavestatePicker(app);
 	}
 }

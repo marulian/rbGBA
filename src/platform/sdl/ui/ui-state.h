@@ -27,6 +27,7 @@
 #include <SDL_opengl.h>
 #endif
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <vector>
@@ -220,8 +221,8 @@ struct RomInfoSnapshot {
 #ifdef M_CORE_GBA
 struct SolarSensorDriver {
 	struct GBALuminanceSource d;
-	uint8_t value = 0xE9;
-	int level = 0;
+	std::atomic<uint8_t> value;
+	SolarSensorDriver() : d(), value(0xE9) {}
 };
 #endif
 
@@ -295,7 +296,7 @@ struct AppRuntime {
 	float baseFpsTarget = 60.0f;
 	bool rewindingHeld = false;
 #ifdef M_CORE_GBA
-	SolarSensorDriver solarSensor = {};
+	SolarSensorDriver solarSensor;
 #endif
 
 	// Non-intrusive in-game OSD toast

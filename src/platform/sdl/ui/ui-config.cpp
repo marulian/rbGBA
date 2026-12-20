@@ -5,6 +5,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include "ui-state.h"
 
+#include <mgba/core/rewind.h>
 #include <mgba-util/configuration.h>
 #include <mgba-util/vfs.h>
 
@@ -607,6 +608,9 @@ void reloadActiveCoreConfig(AppRuntime& app) {
 		mCoreConfigSetOverrideIntValue(&app.core->config, "volume", 0x100);
 		mCoreConfigSetOverrideIntValue(&app.core->config, "mute", 0);
 		mCoreLoadForeignConfig(app.core, &app.core->config);
+		if (app.thread.impl) {
+			mCoreRewindContextDeinit(&app.thread.impl->rewind);
+		}
 		mCoreThreadRewindParamsChanged(&app.thread);
 		unsigned curW = 0, curH = 0;
 		app.core->currentVideoSize(app.core, &curW, &curH);
