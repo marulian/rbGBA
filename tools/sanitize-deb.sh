@@ -26,22 +26,6 @@ while [ $# -gt 0 ]; do
     *-base)
         PKG=lib$BINARY
         rmdep sdl
-        rmdep qt
-    ;;
-    *-qt)
-        PKG=$BINARY-qt
-        rmdep libav
-        rmdep libedit
-        rmdep libelf
-        rmdep libgl
-        rmdep libpng
-        rmdep libzip
-        rmdep libmagickwand
-        rmdep libsqlite3
-        rmdep libswresample
-        rmdep libswscale
-        rmdep zlib
-        adddep lib$BINARY
     ;;
     *-sdl)
         PKG=$BINARY-sdl
@@ -50,7 +34,6 @@ while [ $# -gt 0 ]; do
         rmdep libelf
         rmdep libgl
         rmdep libpng
-        rmdep qt
         rmdep libzip
         rmdep libmagickwand
         rmdep libsqlite3

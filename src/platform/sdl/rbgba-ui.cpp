@@ -297,13 +297,28 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 			}
 
 			if (ev.type == SDL_DROPFILE && ev.drop.file) {
+				std::string dropped = ev.drop.file;
 				if (app.state == SESSION_IDLE) {
-					std::string dropped = ev.drop.file;
 					snprintf(app.bufLastRom, sizeof(app.bufLastRom), "%s", dropped.c_str());
 					snprintf(app.bufNetRom, sizeof(app.bufNetRom), "%s", dropped.c_str());
 					app.settings.lastRom = dropped;
 					app.settings.netplayRom = dropped;
 					setInfoBanner(app, "Loaded ROM path: " + basenameOf(dropped));
+				} else if (app.state == SESSION_RUNNING) {
+					if (app.isNetplay) {
+						showOsdToast(app, "Cannot load files during netplay", true);
+					} else if (fileMatchesDialogKind(dropped, DIALOG_PATCH)) {
+						loadPatchFile(app, dropped);
+					} else if (fileMatchesDialogKind(dropped, DIALOG_SAVESTATE)) {
+						loadStateFromFile(app, dropped);
+					} else if (fileMatchesDialogKind(dropped, DIALOG_ALL_ROMS)) {
+						stopSession(app, false);
+						if (app.state == SESSION_IDLE) {
+							startSinglePlayer(app, dropped, nullptr);
+						}
+					} else {
+						showOsdToast(app, "Unsupported dropped file: " + basenameOf(dropped), true);
+					}
 				}
 				SDL_free(ev.drop.file);
 				continue;

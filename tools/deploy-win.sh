@@ -22,6 +22,3 @@ else
 	echo "Please install gdb or ntldd for deploying DLLs"
 fi
 cp -vu $DLLS "$OUTDIR"
-if [ -n $(which windeployqt 2>&1 | grep /windeployqt) ]; then
-	windeployqt --no-opengl-sw --no-svg --release --dir "$OUTDIR" "$BINARY"
-fi

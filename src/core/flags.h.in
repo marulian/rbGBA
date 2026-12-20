@@ -79,10 +79,6 @@
 
 // USE flags
 
-#ifndef USE_DISCORD_RPC
-#cmakedefine USE_DISCORD_RPC
-#endif
-
 #ifndef USE_EDITLINE
 #cmakedefine USE_EDITLINE
 #endif

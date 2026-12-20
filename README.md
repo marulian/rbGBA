@@ -10,17 +10,15 @@ Features
 
 - **Online GBA rollback netplay (2–4 players)** over Direct UDP (Host-Star input relay, deterministic lockstep link cable, rollback and state resync, paired/asymmetric ROM and save-file synchronization, isolated per-player view and input).
 - **Second-Instance Run-Ahead** (up to 6 frames) for GBA and GB/GBC in the SDL/OpenGL frontend (software renderer, OpenGL, and `threadedVideo`), including threaded shadow run-ahead compatible with 2–4 player netplay.
-- **Built-in Desktop UI (`rbGBA`)**: Single-player ROM launcher with recent ROMs, 2–4P GBA netplay host/join setup, live lobby progress, in-game menu bar, and rollback/FPS HUD overlay (while preserving full CLI support).
+- **Built-in Desktop UI (`rbGBA`)**: Unified SDL2 + Dear ImGui interface featuring a single-player ROM launcher with recent ROMs, 2–4P GBA netplay host/join setup, live lobby progress, in-game menu bar, Save States with 9-slot thumbnails, Cheats, Game Overrides, Game Pak Sensors & RTC, Log Viewer, Tabbed Settings, GLSL Shaders & Color Correction, and rollback/FPS HUD overlay (while preserving full CLI support).
 - Highly accurate Game Boy Advance hardware support[<sup>[1]</sup>](#missing).
 - Game Boy/Game Boy Color hardware support.
 - Fast emulation. Known to run at full speed even on low end hardware, such as netbooks.
-- Qt and SDL ports for a heavy-weight and a light-weight frontend.
-- Local (same computer) link cable support.
+- Unified SDL2 + Dear ImGui frontend across Windows, Linux (Flatpak/AppImage/Tarball/Handheld), macOS, and Android.
 - Save type detection, even for flash memory size[<sup>[2]</sup>](#flashdetect).
 - Support for cartridges with motion sensors and rumble (only usable with game controllers).
 - Real-time clock support, even without configuration.
 - Solar sensor support for Boktai games.
-- Game Boy Camera and Game Boy Printer support.
 - A built-in BIOS implementation, and ability to load external BIOS files.
 - Scripting support using Lua.
 - Turbo/fast-forward support by holding Tab.
@@ -29,8 +27,6 @@ Features
 - Screenshot support.
 - Cheat code support.
 - 9 savestate slots. Savestates are also viewable as screenshots.
-- Video, GIF, WebP, and APNG recording.
-- e-Reader support.
 - Remappable controls for both keyboards and gamepads.
 - Loading from ZIP and 7z files.
 - IPS, UPS and BPS patch support.
@@ -38,7 +34,6 @@ Features
 - Configurable emulation rewinding.
 - Support for loading and exporting GameShark and Action Replay snapshots.
 - Cores available for RetroArch/Libretro and OpenEmu.
-- Community-provided translations for several languages via [Weblate](https://hosted.weblate.org/engage/mgba).
 - Many, many smaller things.
 
 #### Game Boy mappers
@@ -78,7 +73,7 @@ The following mappers are partially supported:
 
 ### Planned features
 
-- GB/GBC rollback netplay and Qt UI integration for netplay and run-ahead (2–4P GBA rollback netplay is implemented in the SDL frontend).
+- GB/GBC rollback netplay (2–4P GBA rollback netplay is implemented in the SDL2 frontend).
 - Dolphin/JOY bus link cable support.
 - MP2k audio mixing, for higher quality sound than hardware.
 - Re-recording support for tool-assist runs.
@@ -90,9 +85,9 @@ Desktop UI (`rbGBA`)
 
 Launching `rbGBA` directly (no terminal required) opens the built-in Dear ImGui desktop interface:
 
-- **Single Player tab**: Native file picker and drag-and-drop ROM loading, up to 10 recent ROMs (double-click to play), Run-Ahead slider (`0–6` frames), and optional external BIOS selection.
+- **Single Player tab**: Native/ImGui/SAF file picker and drag-and-drop ROM loading (also supported in-game for ROMs, patches, and savestates), up to 10 recent ROMs (double-click to play), Run-Ahead slider (`0–6` frames), and optional external BIOS selection.
 - **Netplay (2–4P GBA) tab**: Host or Join mode, UDP port and host IP/address, `2–4` player count, input delay (`0–6`), max rollback (`1–12`), Netplay Run-Ahead (`0–6`, `2×N`-core shadow thread), paired/mixed per-slot ROMs, and a live **Netplay Lobby** modal showing connected players with a **Cancel** button.
-- **Settings & In-Game Menu / HUD**: Display options (aspect ratio lock, integer scaling, bilinear filter, fullscreen via `Alt+Enter`), audio volume and mute, live HUD overlay (`F3` — shows FPS/Run-Ahead in single-player or slot/frame/rollbacks/sync status in netplay), fullscreen menu bar toggle (`F1`), and persistent settings saved to `config.ini` in the config directory (automatically migrated from legacy `rbgba-ui.ini` if present).
+- **Settings & In-Game Menu / HUD**: Display options (aspect ratio lock, integer scaling, interframe blending, bilinear filter, GLSL shaders & color correction, fullscreen via `Alt+Enter` / `Ctrl+F`), audio volume and mute, Save States (`F1–F9` / `Shift+F1–F9` / `F10` / `F11`), Screenshots (`F12`), Fast-Forward (`Tab` / `Shift+Tab`), Rewind (`` ` `` / `Ctrl+B`), Pause/Next Frame/Reset (`Ctrl+P` / `Ctrl+N` / `Ctrl+R`), live HUD overlay (`Ctrl+H`), menu bar toggle (`Ctrl+M`), Cheats, Game Overrides, Game Pak Sensors & RTC, Log Viewer, and persistent settings saved to `config.ini` in the config directory (automatically migrated from legacy `rbgba-ui.ini` if present).
 
 All CLI flags (`rbGBA --help`, `--netplay-host`, `--netplay-join`, `--run-ahead`, etc.) continue to work and auto-launch directly inside the `rbGBA` window.
 
@@ -151,8 +146,9 @@ Supported Platforms
 -------------------
 
 - Windows 7 or newer
-- OS X 10.9 (Mavericks)[<sup>[3]</sup>](#osxver) or newer
-- Linux
+- macOS 10.9 or newer
+- Linux (Desktop, Flatpak, AppImage, and ARM64 Handhelds)
+- Android 8.0 (API 26) or newer
 - FreeBSD
 - Nintendo 3DS
 - Nintendo Switch
@@ -226,10 +222,10 @@ This will build and install rbGBA into `/usr/bin` and `/usr/lib`. Dependencies t
 
 If you are on macOS, the steps are a little different. Assuming you are using the homebrew package manager, the recommended commands to obtain the dependencies and build are:
 
-	brew install cmake ffmpeg libzip qt5 sdl2 libedit lua pkg-config
+	brew install cmake ffmpeg libzip sdl2 libepoxy libedit lua pkg-config
 	mkdir build
 	cd build
-	cmake -DCMAKE_PREFIX_PATH=`brew --prefix qt5` ..
+	cmake ..
 	make
 
 Note that you should not do a `make install` on macOS, as it will not work properly.
@@ -240,7 +236,7 @@ Note that you should not do a `make install` on macOS, as it will not work prope
 
 To build on Windows for development, using MSYS2 is recommended. Follow the installation steps found on their [website](https://msys2.github.io). Make sure you're running the 32-bit version ("MSYS2 MinGW 32-bit") (or the 64-bit version "MSYS2 MinGW 64-bit" if you want to build for x86_64) and run this additional command (including the braces) to install the needed dependencies (please note that this involves downloading over 1100MiB of packages, so it will take a long time):
 
-	pacman -Sy --needed base-devel git ${MINGW_PACKAGE_PREFIX}-{cmake,ffmpeg,gcc,gdb,libelf,libepoxy,libzip,lua,pkgconf,qt5,SDL2,ntldd-git}
+	pacman -Sy --needed base-devel git ${MINGW_PACKAGE_PREFIX}-{cmake,ffmpeg,gcc,gdb,libelf,libepoxy,libzip,lua,pkgconf,SDL2,ntldd-git}
 
 Check out the source code by running this command:
 
@@ -257,15 +253,9 @@ Please note that this build of rbGBA for Windows is not suitable for distributio
 
 ##### Visual Studio
 
-To build using Visual Studio is a similarly complicated setup. To begin you will need to install [vcpkg](https://github.com/Microsoft/vcpkg). After installing vcpkg you will need to install several additional packages:
+To build using Visual Studio, install [vcpkg](https://github.com/Microsoft/vcpkg) and the required packages:
 
-    vcpkg install ffmpeg[vpx,x264] libepoxy libpng libzip lua sdl2 sqlite3
-
-Note that this installation won't support hardware accelerated video encoding on Nvidia hardware. If you care about this, you'll need to install CUDA beforehand, and then substitute `ffmpeg[vpx,x264,nvcodec]` into the previous command.
-
-You will also need to install Qt. Unfortunately due to Qt being owned and run by an ailing company as opposed to a reasonable organization there is no longer an offline open source edition installer for the latest version, so you'll need to either fall back to an [old version installer](https://download.qt.io/archive/qt/5.12/5.12.9/qt-opensource-windows-x86-5.12.9.exe) (which wants you to create an otherwise-useless account, but you can bypass temporarily setting an invalid proxy or otherwise disabling networking), use the online installer (which requires an account regardless), or use vcpkg to build it (slowly). None of these are great options. For the installer you'll want to install the applicable MSVC versions. Note that the offline installers do not support MSVC 2019. For vcpkg you'll want to install it as such, which will take quite a while, especially on quad core or less computers:
-
-    vcpkg install qt5-base qt5-multimedia
+    vcpkg install libepoxy libpng sdl2
 
 Next, open Visual Studio, select Clone Repository, and enter `https://github.com/marulian/rbGBA.git`. When Visual Studio is done cloning, go to File > CMake and open the CMakeLists.txt file at the root of the checked out repository. From there, rbGBA can be developed in Visual Studio similarly to other Visual Studio CMake projects.
 
@@ -289,18 +279,10 @@ Replace the `-DCMAKE_TOOLCHAIN_FILE` parameter for the following platforms:
 
 rbGBA has no hard dependencies, however, the following optional dependencies are required for specific features. The features will be disabled if the dependencies can't be found.
 
-- Qt 5: for the GUI frontend. Qt Multimedia or SDL are required for audio.
-- SDL: for a more basic frontend and gamepad support in the Qt frontend. SDL 2 is recommended, but 1.2 is supported.
-- zlib and libpng: for screenshot support and savestate-in-PNG support.
+- SDL 2: for the `rbGBA` GUI frontend and gamepad/audio/video support.
+- libepoxy: for desktop OpenGL / GLSL shader loading.
+- zlib / minizip / libpng / LZMA / Dear ImGui: vendored in-tree for `.zip`/`.7z` ROM loading, screenshots, savestate thumbnails, and the UI (so no extra external DLLs are required on Windows).
 - libedit: for command-line debugger support.
-- ffmpeg or libav: for video, GIF, WebP, and APNG recording.
-- libzip or zlib: for loading ROMs stored in zip files.
-- SQLite3: for game databases.
-- libelf: for ELF loading.
-- Lua: for scripting.
-- json-c: for the scripting `storage` API.
-
-SQLite3, libpng, and zlib are included with the emulator, so they do not need to be externally compiled first.
 
 Footnotes
 ---------
@@ -310,8 +292,6 @@ Footnotes
 - OBJ window for modes 3, 4 and 5 ([Bug #5](http://mgba.io/b/5))
 
 <a name="flashdetect">[2]</a> Flash memory size detection does not work in some cases. These can be configured at runtime, but filing a bug is recommended if such a case is encountered.
-
-<a name="osxver">[3]</a> 10.9 is only needed for the Qt port. It may be possible to build or run the Qt port on 10.7 or older, but this is not officially supported. The SDL port is known to work on 10.5, and may work on older.
 
 [downloads]: https://github.com/marulian/rbGBA/releases
 [source]: https://github.com/marulian/rbGBA
