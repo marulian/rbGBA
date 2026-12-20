@@ -148,6 +148,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	                        (strcmp(videoDriver, "KMSDRM") == 0 || strcmp(videoDriver, "mali") == 0 ||
 	                         strcmp(videoDriver, "fbdev") == 0)) ||
 	                       (getenv("RBGBA_HANDHELD") && atoi(getenv("RBGBA_HANDHELD")) != 0);
+	app.isKmsOrHandheld = isKmsOrHandheld;
 #ifdef __ANDROID__
 	winFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
 	app.fullscreen = true;
@@ -284,7 +285,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				continue;
 			}
 
-			if (ev.type == SDL_CONTROLLERBUTTONDOWN && app.fullscreen && app.state == SESSION_RUNNING) {
+			if (ev.type == SDL_CONTROLLERBUTTONDOWN && app.state == SESSION_RUNNING && (app.fullscreen || app.hideMenuBar)) {
 				bool toggleMenu = (ev.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE);
 				if (!toggleMenu &&
 				    (ev.cbutton.button == SDL_CONTROLLER_BUTTON_START || ev.cbutton.button == SDL_CONTROLLER_BUTTON_BACK)) {
@@ -296,7 +297,11 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 					}
 				}
 				if (toggleMenu) {
-					app.showMenuInFullscreen = !app.showMenuInFullscreen;
+					if (app.fullscreen) {
+						app.showMenuInFullscreen = !app.showMenuInFullscreen;
+					} else {
+						app.hideMenuBar = false;
+					}
 					continue;
 				}
 			}
@@ -415,6 +420,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 								frameAdvanceSession(app);
 							} else if (sym == SDLK_r) {
 								app.hasPrevUploadFrame = false;
+								clearVideoLayerPlacementOffsets(app);
 								mCoreThreadReset(&app.thread);
 							} else if (sym == SDLK_b) {
 								rewindStepBack(app, 1);

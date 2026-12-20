@@ -23,15 +23,21 @@ uint32_t blendRgbaPixel(uint32_t cur, uint32_t prev) {
 	return 0xFF000000u | avg;
 }
 
+void clearVideoLayerPlacementOffsets(AppRuntime& app) {
+	app.layerGlobalOffsetX = 0;
+	app.layerGlobalOffsetY = 0;
+	for (int i = 0; i < kMaxAvChannels; ++i) {
+		app.layerOffsetX[i] = 0;
+		app.layerOffsetY[i] = 0;
+	}
+}
+
 void resetAvChannelStates(AppRuntime& app) {
 	for (int i = 0; i < kMaxAvChannels; ++i) {
 		app.videoLayerEnabled[i] = true;
 		app.audioChannelEnabled[i] = true;
-		app.layerOffsetX[i] = 0;
-		app.layerOffsetY[i] = 0;
 	}
-	app.layerGlobalOffsetX = 0;
-	app.layerGlobalOffsetY = 0;
+	clearVideoLayerPlacementOffsets(app);
 }
 
 void applyFrameSize(AppRuntime& app, int scale) {
@@ -40,9 +46,12 @@ void applyFrameSize(AppRuntime& app, int scale) {
 	saveAppConfig(app);
 
 #ifndef __ANDROID__
-	if (app.window) {
+	if (app.window && !app.isKmsOrHandheld) {
 		if (app.fullscreen) {
 			setWindowFullscreen(app, false);
+		}
+		if (app.state == SESSION_RUNNING) {
+			SDL_SetWindowMinimumSize(app.window, 240, 180);
 		}
 		int baseW = (app.gameW > 0) ? (int) app.gameW : 240;
 		int baseH = (app.gameH > 0) ? (int) app.gameH : 160;
@@ -182,33 +191,50 @@ bool takeScreenshotToFile(AppRuntime& app, const std::string& path) {
 #endif
 }
 
-void setScreenshotDirectory(AppRuntime& app, const std::string& dirPath) {
-	app.settings.screenshotPath = trimStr(dirPath);
-	saveAppConfig(app);
-	if (app.state == SESSION_RUNNING && app.core && app.thread.impl) {
-		mCoreThreadInterrupt(&app.thread);
-		if (app.settings.screenshotPath.empty()) {
+bool setScreenshotDirectory(AppRuntime& app, const std::string& dirPath) {
+	std::string trimmed = trimStr(dirPath);
+	if (trimmed.empty()) {
+		app.settings.screenshotPath.clear();
+		saveAppConfig(app);
+		if (app.state == SESSION_RUNNING && app.core && app.thread.impl) {
+			mCoreThreadInterrupt(&app.thread);
 			if (app.core->dirs.screenshot && app.core->dirs.screenshot != app.core->dirs.base) {
 				app.core->dirs.screenshot->close(app.core->dirs.screenshot);
 			}
 			app.core->dirs.screenshot = app.core->dirs.base;
-		} else {
-			struct VDir* dir = VDirOpen(app.settings.screenshotPath.c_str());
-			if (!dir && VDirCreate(app.settings.screenshotPath.c_str())) {
-				dir = VDirOpen(app.settings.screenshotPath.c_str());
-			}
-			if (dir) {
-				if (app.core->dirs.screenshot && app.core->dirs.screenshot != app.core->dirs.base) {
-					app.core->dirs.screenshot->close(app.core->dirs.screenshot);
-				}
-				app.core->dirs.screenshot = dir;
-			}
+			mCoreThreadContinue(&app.thread);
+			showOsdToast(app, "Screenshot folder reset to ROM folder");
 		}
-		mCoreThreadContinue(&app.thread);
-		showOsdToast(app, app.settings.screenshotPath.empty()
-		    ? "Screenshot folder reset to ROM folder"
-		    : ("Screenshot folder: " + basenameOf(app.settings.screenshotPath)));
+		return true;
 	}
+
+	struct VDir* dir = VDirOpen(trimmed.c_str());
+	if (!dir && VDirCreate(trimmed.c_str())) {
+		dir = VDirOpen(trimmed.c_str());
+	}
+	if (!dir) {
+		if (app.state == SESSION_RUNNING) {
+			showOsdToast(app, "Invalid screenshot folder: " + trimmed, true);
+		} else {
+			setErrorBanner(app, "Invalid screenshot folder: " + trimmed);
+		}
+		return false;
+	}
+
+	app.settings.screenshotPath = trimmed;
+	saveAppConfig(app);
+	if (app.state == SESSION_RUNNING && app.core && app.thread.impl) {
+		mCoreThreadInterrupt(&app.thread);
+		if (app.core->dirs.screenshot && app.core->dirs.screenshot != app.core->dirs.base) {
+			app.core->dirs.screenshot->close(app.core->dirs.screenshot);
+		}
+		app.core->dirs.screenshot = dir;
+		mCoreThreadContinue(&app.thread);
+		showOsdToast(app, "Screenshot folder: " + basenameOf(trimmed));
+	} else {
+		dir->close(dir);
+	}
+	return true;
 }
 
 static void applyVideoLayerToRenderCores(AppRuntime& app, size_t id, bool enable) {
@@ -332,12 +358,7 @@ void applyVideoLayerPlacement(AppRuntime& app, int layerIdx) {
 }
 
 void resetVideoLayerPlacement(AppRuntime& app) {
-	app.layerGlobalOffsetX = 0;
-	app.layerGlobalOffsetY = 0;
-	for (int i = 0; i < kMaxAvChannels; ++i) {
-		app.layerOffsetX[i] = 0;
-		app.layerOffsetY[i] = 0;
-	}
+	clearVideoLayerPlacementOffsets(app);
 	applyVideoLayerPlacement(app, -1);
 }
 

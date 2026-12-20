@@ -58,6 +58,7 @@ bool loadAlternateSaveFile(AppRuntime& app, const std::string& path, bool tempor
 	app.activeSavePath = path;
 	mCoreThreadRunAheadMarkDirty(&app.thread);
 	app.hasPrevUploadFrame = false;
+	clearVideoLayerPlacementOffsets(app);
 	mCoreThreadContinue(&app.thread);
 
 	mCoreThreadReset(&app.thread);
@@ -154,6 +155,8 @@ bool loadPatchFile(AppRuntime& app, const std::string& path) {
 	if (ok) {
 		app.romPatched = true;
 		mCoreThreadRunAheadMarkDirty(&app.thread);
+		app.hasPrevUploadFrame = false;
+		clearVideoLayerPlacementOffsets(app);
 	}
 	mCoreThreadContinue(&app.thread);
 
@@ -512,6 +515,7 @@ void applyFastForwardState(AppRuntime& app, bool flushAudio) {
 	struct mCoreSync* sync = &app.thread.impl->sync;
 	float baseFps = (app.baseFpsTarget > 0.0f) ? app.baseFpsTarget : 60.0f;
 
+	mCoreSyncLockAudio(sync);
 	if (active) {
 		if (app.settings.fastForwardRatio > 0.0f) {
 			sync->fpsTarget = baseFps * app.settings.fastForwardRatio;
@@ -520,20 +524,18 @@ void applyFastForwardState(AppRuntime& app, bool flushAudio) {
 			sync->fpsTarget = baseFps;
 			sync->audioWait = false;
 		}
-		mCoreSyncSetVideoSync(sync, false);
 	} else {
 		sync->fpsTarget = baseFps;
 		sync->audioWait = app.core->opts.audioSync;
-		mCoreSyncSetVideoSync(sync, app.core->opts.videoSync);
 		if (flushAudio) {
-			mCoreSyncLockAudio(sync);
 			struct mAudioBuffer* audioBuf = app.core->getAudioBuffer(app.core);
 			if (audioBuf) {
 				mAudioBufferClear(audioBuf);
 			}
-			mCoreSyncUnlockAudio(sync);
 		}
 	}
+	mCoreSyncConsumeAudio(sync);
+	mCoreSyncSetVideoSync(sync, active ? false : app.core->opts.videoSync);
 	applyAudioVolume(app);
 }
 

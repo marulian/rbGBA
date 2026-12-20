@@ -253,6 +253,7 @@ struct AppRuntime {
 	SessionState state = SESSION_IDLE;
 	bool running = true;
 	bool fullscreen = false;
+	bool isKmsOrHandheld = false;
 	bool showMenuInFullscreen = false;
 	bool hideMenuBar = false;
 	bool windowFocused = true;
@@ -394,6 +395,7 @@ bool applyNetplayConfigSnapshotToCore(const NetplayLaunchParams& npParams, struc
 void reloadActiveCoreConfig(AppRuntime& app);
 
 // Emulation & netplay session management (ui-session.cpp)
+bool isEffectivelyMuted(const AppRuntime& app);
 void applyAudioVolume(AppRuntime& app);
 void ensureVideoBuffers(AppRuntime& app, unsigned w, unsigned h);
 void uploadGameFrame(AppRuntime& app);
@@ -453,6 +455,7 @@ void renderAutofireWindow(AppRuntime& app);
 
 // Audio, video, layers & screenshot controls (ui-av.cpp)
 uint32_t blendRgbaPixel(uint32_t cur, uint32_t prev);
+void clearVideoLayerPlacementOffsets(AppRuntime& app);
 void resetAvChannelStates(AppRuntime& app);
 void applyFrameSize(AppRuntime& app, int scale);
 void setFrameskip(AppRuntime& app, int skip);
@@ -461,7 +464,7 @@ void setAudioSync(AppRuntime& app, bool enabled);
 void setVideoSync(AppRuntime& app, bool enabled);
 bool takeScreenshotAuto(AppRuntime& app);
 bool takeScreenshotToFile(AppRuntime& app, const std::string& path);
-void setScreenshotDirectory(AppRuntime& app, const std::string& dirPath);
+bool setScreenshotDirectory(AppRuntime& app, const std::string& dirPath);
 void setVideoLayerEnabled(AppRuntime& app, size_t layerIdx, bool enabled);
 void resetAllVideoLayers(AppRuntime& app);
 void setAudioChannelEnabled(AppRuntime& app, size_t chIdx, bool enabled);

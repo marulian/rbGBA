@@ -19,6 +19,13 @@
 namespace rbgba {
 namespace ui {
 
+bool isEffectivelyMuted(const AppRuntime& app) {
+	return app.settings.muted ||
+	       (app.settings.fastForwardMute && !app.isNetplay && (app.fastForwardHeld || app.fastForwardToggled)) ||
+	       (app.settings.muteOnFocusLost && !app.windowFocused) ||
+	       (app.settings.muteOnMinimize && app.windowMinimized);
+}
+
 void applyAudioVolume(AppRuntime& app) {
 	int vol = (app.settings.volume * 0x100 + 50) / 100;
 	if (vol < 0) {
@@ -26,12 +33,8 @@ void applyAudioVolume(AppRuntime& app) {
 	} else if (vol > 0x100) {
 		vol = 0x100;
 	}
-	bool effectiveMute = app.settings.muted ||
-	                     (app.settings.fastForwardMute && !app.isNetplay && (app.fastForwardHeld || app.fastForwardToggled)) ||
-	                     (app.settings.muteOnFocusLost && !app.windowFocused) ||
-	                     (app.settings.muteOnMinimize && app.windowMinimized);
 	mSDLSetAudioVolume(&app.audio, vol);
-	mSDLSetAudioMuted(&app.audio, effectiveMute);
+	mSDLSetAudioMuted(&app.audio, isEffectivelyMuted(app));
 }
 
 void ensureVideoBuffers(AppRuntime& app, unsigned w, unsigned h) {
@@ -272,9 +275,6 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	app.activeSavePath.clear();
 	app.romPatched = false;
 	app.isBiosSession = false;
-	resetAvChannelStates(app);
-	app.hideMenuBar = false;
-	app.hasPrevUploadFrame = false;
 	app.forceFrameRefresh = false;
 	app.fastForwardHeld = false;
 	app.fastForwardToggled = false;
@@ -286,11 +286,14 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	app.hasAppliedKeys = false;
 	SDL_SetWindowTitle(app.window, "rbGBA");
 #ifndef __ANDROID__
-	if (app.window && !app.fullscreen) {
-		int curW = 0, curH = 0;
-		SDL_GetWindowSize(app.window, &curW, &curH);
-		if (curW >= 640 && curH >= 440) {
-			SDL_SetWindowMinimumSize(app.window, 640, 440);
+	if (app.window && !app.isKmsOrHandheld) {
+		SDL_SetWindowMinimumSize(app.window, 640, 440);
+		if (!app.fullscreen) {
+			int curW = 0, curH = 0;
+			SDL_GetWindowSize(app.window, &curW, &curH);
+			if (curW < 640 || curH < 440) {
+				SDL_SetWindowSize(app.window, std::max(curW, 640), std::max(curH, 440));
+			}
 		}
 	}
 #endif
@@ -409,7 +412,7 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 	std::string title = "rbGBA - " + app.activeRomName;
 	SDL_SetWindowTitle(app.window, title.c_str());
 #ifndef __ANDROID__
-	if (app.window && !app.fullscreen) {
+	if (app.window && !app.isKmsOrHandheld) {
 		SDL_SetWindowMinimumSize(app.window, 240, 180);
 	}
 #endif
@@ -519,6 +522,7 @@ static THREAD_ENTRY netplayHandshakeWorker(void* param) {
 	app->outputBufferStride = curW;
 	app->outputBuffer = (mColor*) calloc((size_t) curW * curH, sizeof(mColor));
 	app->uploadBuffer = (uint32_t*) calloc((size_t) curW * curH, sizeof(uint32_t));
+	app->prevUploadBuffer = (uint32_t*) calloc((size_t) curW * curH, sizeof(uint32_t));
 	core->setVideoBuffer(core, app->outputBuffer, app->outputBufferStride);
 
 	struct mCoreNetplayConfig npCfg;
@@ -788,6 +792,11 @@ void finishNetplayHandshake(AppRuntime& app) {
 	         app.netplayCtx.numPlayers,
 	         app.activeRomName.c_str());
 	SDL_SetWindowTitle(app.window, title);
+#ifndef __ANDROID__
+	if (app.window && !app.isKmsOrHandheld) {
+		SDL_SetWindowMinimumSize(app.window, 240, 180);
+	}
+#endif
 
 	app.state = SESSION_RUNNING;
 }

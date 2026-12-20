@@ -193,6 +193,8 @@ void renderMainMenuBar(AppRuntime& app) {
 		if (running) {
 			ImGui::Separator();
 			if (ImGui::MenuItem("Reset Game", "Ctrl+R", false, !app.isNetplay)) {
+				app.hasPrevUploadFrame = false;
+				clearVideoLayerPlacementOffsets(app);
 				mCoreThreadReset(&app.thread);
 			}
 			if (ImGui::MenuItem(app.isNetplay ? "Disconnect & Return to Launcher" : "Stop & Return to Launcher")) {
@@ -428,10 +430,12 @@ void renderMainMenuBar(AppRuntime& app) {
 				ImGui::MenuItem("(None)", nullptr, false, false);
 			} else {
 				for (size_t i = 0; i < n && i < (size_t) kMaxAvChannels; ++i) {
+					ImGui::PushID((int) i);
 					bool en = app.videoLayerEnabled[i];
 					if (ImGui::MenuItem(layers[i].visibleName ? layers[i].visibleName : "Layer", nullptr, &en)) {
 						setVideoLayerEnabled(app, i, en);
 					}
+					ImGui::PopID();
 				}
 				ImGui::Separator();
 				if (ImGui::MenuItem("Reset All Layers")) {
@@ -513,10 +517,12 @@ void renderMainMenuBar(AppRuntime& app) {
 				ImGui::MenuItem("(None)", nullptr, false, false);
 			} else {
 				for (size_t i = 0; i < n && i < (size_t) kMaxAvChannels; ++i) {
+					ImGui::PushID((int) i);
 					bool en = app.audioChannelEnabled[i];
 					if (ImGui::MenuItem(channels[i].visibleName ? channels[i].visibleName : "Channel", nullptr, &en)) {
 						setAudioChannelEnabled(app, i, en);
 					}
+					ImGui::PopID();
 				}
 				ImGui::Separator();
 				if (ImGui::MenuItem("Enable All Channels")) {

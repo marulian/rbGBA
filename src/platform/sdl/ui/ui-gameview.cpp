@@ -34,11 +34,16 @@ static void renderTouchControlsOverlay(AppRuntime& app) {
 	ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.38f, 0.58f, 0.88f, 0.90f));
 
 	// Top-left Menu toggle button (for fullscreen/touch devices without F1)
-	if (app.fullscreen) {
+	if (app.fullscreen || app.hideMenuBar) {
 		ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 12.0f, vp->WorkPos.y + 12.0f), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
 		if (ImGui::Begin("TouchMenuBtn", nullptr, ovFlags)) {
-			if (ImGui::Button(app.showMenuInFullscreen ? "Hide Menu" : "Menu")) {
-				app.showMenuInFullscreen = !app.showMenuInFullscreen;
+			bool menuShown = app.fullscreen ? app.showMenuInFullscreen : !app.hideMenuBar;
+			if (ImGui::Button(menuShown ? "Hide Menu" : "Menu")) {
+				if (app.fullscreen) {
+					app.showMenuInFullscreen = !app.showMenuInFullscreen;
+				} else {
+					app.hideMenuBar = false;
+				}
 			}
 		}
 		ImGui::End();
@@ -197,10 +202,10 @@ void renderGameView(AppRuntime& app) {
 					ImGui::SameLine();
 					ImGui::TextColored(ImVec4(0.55f, 0.95f, 0.55f, 1.0f), "| AF");
 				}
-				if (app.settings.muted) {
-					ImGui::SameLine();
-					ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "| MUTE");
-				}
+			}
+			if (isEffectivelyMuted(app)) {
+				ImGui::SameLine();
+				ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "| MUTE");
 			}
 		}
 		ImGui::End();
