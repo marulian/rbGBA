@@ -303,7 +303,7 @@ static void mGLES2ContextResized(struct VideoBackend* v, unsigned w, unsigned h,
 	context->finalShader.dirty = true;
 	context->interframeShader.dirty = true;
 	glBindTexture(GL_TEXTURE_2D, context->finalShader.tex);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, drawW, drawH, 0, GL_RGB, GL_UNSIGNED_BYTE, 0);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, drawW, drawH, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
 	glBindFramebuffer(GL_FRAMEBUFFER, context->finalShader.fbo);
 	glViewport((w - drawW) / 2, (h - drawH) / 2, drawW, drawH);
 }
@@ -339,21 +339,31 @@ static void _drawShaderEx(struct mGLES2Context* context, struct mGLES2Shader* sh
 		padH = 0;
 		drawW -= drawW % context->width;
 		drawH -= drawH % context->height;
+		if (drawW < context->width) {
+			drawW = context->width;
+		}
+		if (drawH < context->height) {
+			drawH = context->height;
+		}
 	}
-	GLint fbInternalFormat = GL_RGB;
+	GLint fbInternalFormat = GL_RGBA;
+	GLenum fbFormat = GL_RGBA;
 	GLenum fbType = GL_UNSIGNED_BYTE;
 	if (shader->floatFramebuffer) {
 		fbInternalFormat = GL_RGB32F;
+		fbFormat = GL_RGB;
 		fbType = GL_FLOAT;
 	}
 
+	bool reallocated = false;
 	if (shader->dirty) {
 		if (shader->tex && (shader->width <= 0 || shader->height <= 0)) {
 			GLint oldTex;
 			glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTex);
 			glBindTexture(GL_TEXTURE_2D, shader->tex);
-			glTexImage2D(GL_TEXTURE_2D, 0, fbInternalFormat, drawW + padW * 2, drawH + padH * 2, 0, GL_RGB, fbType, 0);
+			glTexImage2D(GL_TEXTURE_2D, 0, fbInternalFormat, drawW + padW * 2, drawH + padH * 2, 0, fbFormat, fbType, 0);
 			glBindTexture(GL_TEXTURE_2D, oldTex);
+			reallocated = true;
 		}
 		shader->dirty = false;
 	}
@@ -375,6 +385,10 @@ static void _drawShaderEx(struct mGLES2Context* context, struct mGLES2Shader* sh
 #endif
 	}
 	if (shader->blend) {
+		if (reallocated) {
+			glClearColor(0.f, 0.f, 0.f, 1.f);
+			glClear(GL_COLOR_BUFFER_BIT);
+		}
 		glEnable(GL_BLEND);
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	} else {
@@ -396,7 +410,7 @@ static void _drawShaderEx(struct mGLES2Context* context, struct mGLES2Shader* sh
 		glBindVertexArray(shader->vao);
 	} else
 #endif
-	{
+	if (shader->positionLocation != (GLuint) -1) {
 		glBindBuffer(GL_ARRAY_BUFFER, context->vbo);
 		glEnableVertexAttribArray(shader->positionLocation);
 		glVertexAttribPointer(shader->positionLocation, 2, GL_FLOAT, GL_FALSE, 0, NULL);
@@ -473,7 +487,7 @@ void mGLES2ContextDrawFrame(struct VideoBackend* v) {
 		struct mRectangle frame;
 		VideoBackendGetFrame(v, &frame);
 		glBindTexture(GL_TEXTURE_2D, context->initialShader.tex);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, frame.width, frame.height, 0, GL_RGB, GL_UNSIGNED_BYTE, 0);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, frame.width, frame.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
 		context->initialShader.dirty = false;
 	}
 
@@ -638,16 +652,18 @@ void mGLES2ShaderInit(struct mGLES2Shader* shader, const char* vs, const char* f
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	GLint fbInternalFormat = GL_RGB;
+	GLint fbInternalFormat = GL_RGBA;
+	GLenum fbFormat = GL_RGBA;
 	GLenum fbType = GL_UNSIGNED_BYTE;
 	if (shader->floatFramebuffer) {
 		fbInternalFormat = GL_RGB32F;
+		fbFormat = GL_RGB;
 		fbType = GL_FLOAT;
 	}
 	if (shader->width > 0 && shader->height > 0) {
-		glTexImage2D(GL_TEXTURE_2D, 0, fbInternalFormat, shader->width, shader->height, 0, GL_RGB, fbType, 0);
+		glTexImage2D(GL_TEXTURE_2D, 0, fbInternalFormat, shader->width, shader->height, 0, fbFormat, fbType, 0);
 	} else {
-		glTexImage2D(GL_TEXTURE_2D, 0, fbInternalFormat, 512, 512, 0, GL_RGB, fbType, 0);
+		glTexImage2D(GL_TEXTURE_2D, 0, fbInternalFormat, 512, 512, 0, fbFormat, fbType, 0);
 	}
 
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, shader->tex, 0);
@@ -656,9 +672,11 @@ void mGLES2ShaderInit(struct mGLES2Shader* shader, const char* vs, const char* f
 	shader->fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
 	const GLchar* shaderBuffer[2];
 	const GLubyte* version = glGetString(GL_VERSION);
-	if (strncmp((const char*) version, "OpenGL ES ", strlen("OpenGL ES ")) == 0) {
+	bool isGLES = version && strncmp((const char*) version, "OpenGL ES ", strlen("OpenGL ES ")) == 0;
+	bool isGLES3 = version && strncmp((const char*) version, "OpenGL ES 3.", strlen("OpenGL ES 3.")) == 0;
+	if (isGLES) {
 		shaderBuffer[0] = _gles2Header;
-	} else if (version[0] == '2') {
+	} else if (!version || version[0] == '2' || (version[0] == '3' && version[1] == '.' && version[2] < '2')) {
 		shaderBuffer[0] = _gl2Header;
 	} else {
 		shaderBuffer[0] = _gl32VHeader;
@@ -709,17 +727,27 @@ void mGLES2ShaderInit(struct mGLES2Shader* shader, const char* vs, const char* f
 	}
 
 #ifdef BUILD_GLES3
-	const GLubyte* extensions = glGetString(GL_EXTENSIONS);
-	if (shaderBuffer[0] == _gles2Header || version[0] >= '3' || (extensions && strstr((const char*) extensions, "_vertex_array_object") != NULL)) {
+	bool useVao = (isGLES && isGLES3) || (!isGLES && version && version[0] >= '3');
+	if (!useVao && !isGLES) {
+		const GLubyte* extensions = glGetString(GL_EXTENSIONS);
+		useVao = (extensions && strstr((const char*) extensions, "_vertex_array_object") != NULL);
+	}
+	if (useVao) {
 		glGenVertexArrays(1, &shader->vao);
 		glBindVertexArray(shader->vao);
-		glEnableVertexAttribArray(shader->positionLocation);
-		glVertexAttribPointer(shader->positionLocation, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+		if (shader->positionLocation != (GLuint) -1) {
+			GLint curVbo = 0;
+			glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &curVbo);
+			if (curVbo != 0) {
+				glEnableVertexAttribArray(shader->positionLocation);
+				glVertexAttribPointer(shader->positionLocation, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+			}
+		}
 		glBindVertexArray(0);
 	} else
 #endif
 	{
-		shader->vao = -1;
+		shader->vao = (GLuint) -1;
 	}
 
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -728,15 +756,28 @@ void mGLES2ShaderInit(struct mGLES2Shader* shader, const char* vs, const char* f
 void mGLES2ShaderDeinit(struct mGLES2Shader* shader) {
 	if (shader->tex) {
 		glDeleteTextures(1, &shader->tex);
+		shader->tex = 0;
 	}
-	glDeleteShader(shader->fragmentShader);
-	glDeleteProgram(shader->program);
+	if (shader->vertexShader) {
+		glDeleteShader(shader->vertexShader);
+		shader->vertexShader = 0;
+	}
+	if (shader->fragmentShader) {
+		glDeleteShader(shader->fragmentShader);
+		shader->fragmentShader = 0;
+	}
+	if (shader->program) {
+		glDeleteProgram(shader->program);
+		shader->program = 0;
+	}
 	if (shader->fbo) {
 		glDeleteFramebuffers(1, &shader->fbo);
+		shader->fbo = 0;
 	}
 #ifdef BUILD_GLES3
 	if (shader->vao != (GLuint) -1) {
 		glDeleteVertexArrays(1, &shader->vao);
+		shader->vao = (GLuint) -1;
 	}
 #endif
 }
@@ -760,8 +801,10 @@ void mGLES2ShaderAttach(struct mGLES2Context* context, struct mGLES2Shader* shad
 		if (context->shaders[i].vao != (GLuint) -1) {
 			glBindVertexArray(context->shaders[i].vao);
 			glBindBuffer(GL_ARRAY_BUFFER, context->vbo);
-			glEnableVertexAttribArray(context->shaders[i].positionLocation);
-			glVertexAttribPointer(context->shaders[i].positionLocation, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+			if (context->shaders[i].positionLocation != (GLuint) -1) {
+				glEnableVertexAttribArray(context->shaders[i].positionLocation);
+				glVertexAttribPointer(context->shaders[i].positionLocation, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+			}
 		}
 #endif
 	}
@@ -1228,6 +1271,12 @@ bool mGLES2ShaderLoad(struct VideoShader* shader, struct VDir* dir) {
 				inShaders = n;
 				for (n = 0; n < inShaders; ++n) {
 					mGLES2ShaderDeinit(&shaderBlock[n]);
+					size_t u;
+					for (u = 0; u < shaderBlock[n].nUniforms; ++u) {
+						free((void*) shaderBlock[n].uniforms[u].name);
+						free((void*) shaderBlock[n].uniforms[u].readableName);
+					}
+					free(shaderBlock[n].uniforms);
 				}
 				free(shaderBlock);
 			}
@@ -1255,6 +1304,8 @@ void mGLES2ShaderFree(struct VideoShader* shader) {
 			free((void*) shaders[n].uniforms[u].name);
 			free((void*) shaders[n].uniforms[u].readableName);
 		}
+		free(shaders[n].uniforms);
+		shaders[n].uniforms = 0;
 	}
 	free(shaders);
 	shader->passes = 0;

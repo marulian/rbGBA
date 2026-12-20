@@ -52,6 +52,7 @@ static const char* defaultExtForKind(FileDialogKind kind) {
 	case DIALOG_SAVEGAME: return "sav";
 	case DIALOG_PNG: return "png";
 	case DIALOG_SHARKPORT: return "sps";
+	case DIALOG_SHADER:
 	case DIALOG_ALL_ROMS:
 	case DIALOG_PATCH:
 	case DIALOG_ANY_FILE:
@@ -95,6 +96,15 @@ bool fileMatchesDialogKind(const std::string& name, FileDialogKind kind) {
 	if (kind == DIALOG_ANY_FILE) {
 		return true;
 	}
+	if (kind == DIALOG_SHADER) {
+		std::string base = basenameOf(name);
+		for (size_t i = 0; i < base.size(); ++i) {
+			base[i] = (char) tolower((unsigned char) base[i]);
+		}
+		if (base == "manifest.ini") {
+			return true;
+		}
+	}
 	size_t dot = name.find_last_of('.');
 	if (dot == std::string::npos) {
 		return false;
@@ -125,6 +135,8 @@ bool fileMatchesDialogKind(const std::string& name, FileDialogKind kind) {
 		return ext == ".png";
 	case DIALOG_SHARKPORT:
 		return ext == ".sps" || ext == ".xps" || ext == ".gsv";
+	case DIALOG_SHADER:
+		return ext == ".shader" || ext == ".zip";
 	case DIALOG_ANY_FILE:
 	default:
 		return true;
@@ -155,6 +167,7 @@ static std::string defaultDialogTitle(FileDialogKind kind, FileDialogMode mode) 
 	case DIALOG_SAVEGAME: return "Import Save";
 	case DIALOG_PNG: return "Select Image";
 	case DIALOG_SHARKPORT: return "Import GameShark Save";
+	case DIALOG_SHADER: return "Select Shader";
 	case DIALOG_ANY_FILE:
 	default: return "Select File";
 	}
@@ -400,6 +413,8 @@ static const wchar_t* winFilterForKind(FileDialogKind kind) {
 		return L"PNG Images (*.png)\0*.png\0All Files (*.*)\0*.*\0";
 	case DIALOG_SHARKPORT:
 		return L"GameShark Saves (*.sps;*.xps;*.gsv)\0*.sps;*.xps;*.gsv\0All Files (*.*)\0*.*\0";
+	case DIALOG_SHADER:
+		return L"mGBA Shaders (*.shader;*.zip;manifest.ini)\0*.shader;*.zip;manifest.ini\0All Files (*.*)\0*.*\0";
 	case DIALOG_ANY_FILE:
 	default:
 		return L"All Files (*.*)\0*.*\0";
@@ -418,6 +433,7 @@ static const wchar_t* winDefExtForKind(FileDialogKind kind) {
 	case DIALOG_SHARKPORT: return L"sps";
 	case DIALOG_SAVESTATE:
 	case DIALOG_CHEATS:
+	case DIALOG_SHADER:
 	default: return nullptr;
 	}
 }

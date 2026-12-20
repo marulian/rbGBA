@@ -8,11 +8,7 @@
 
 #include <mgba/core/sync.h>
 
-#ifdef RBGBA_UI_USE_GLES
 #include "imgui_impl_opengl3.h"
-#else
-#include "imgui_impl_opengl2.h"
-#endif
 
 #include "imgui.h"
 #include "imgui_impl_sdl2.h"
@@ -225,11 +221,38 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 
 	ImGui_ImplSDL2_InitForOpenGL(app.window, app.glCtx);
 	ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
+	const char* glslVersion = nullptr;
 #ifdef RBGBA_UI_USE_GLES
-	ImGui_ImplOpenGL3_Init("#version 100");
+	glslVersion = "#version 100";
 #else
-	ImGui_ImplOpenGL2_Init();
+	const GLubyte* glVerStr = glGetString(GL_VERSION);
+	if (glVerStr && glVerStr[0] == '2') {
+		glslVersion = "#version 120";
+	} else {
+#ifdef __APPLE__
+		glslVersion = "#version 150";
+#else
+		glslVersion = "#version 130";
 #endif
+	}
+#endif
+	if (!ImGui_ImplOpenGL3_Init(glslVersion)) {
+		printf("Could not initialize ImGui OpenGL3 backend\n");
+		ImGui_ImplSDL2_Shutdown();
+		ImGui::DestroyContext();
+		if (app.gameTex) {
+			glDeleteTextures(1, &app.gameTex);
+			app.gameTex = 0;
+		}
+		mSDLDeinitEvents(&app.events);
+		deinitUiLogger(app);
+		deinitAppConfig(app);
+		SDL_GL_DeleteContext(app.glCtx);
+		SDL_DestroyWindow(app.window);
+		SDL_Quit();
+		return 1;
+	}
+	initShaderPipeline(app);
 
 	handleCliAutoLaunch(app, initialArgs, initialGraphicsOpts);
 
@@ -380,7 +403,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				bool uiBlockingGame = app.showControlsWindow || app.showRomInfoWindow || app.showAutofireWindow ||
 				                      app.showLayerPlacementWindow || app.showCheatsWindow || app.showOverridesWindow ||
 				                      app.showSensorsWindow || app.showLogWindow || app.showSettingsWindow ||
-				                      app.showAboutWindow || app.statePicker.open || app.inputCapture.active ||
+				                      app.showAboutWindow || app.showShadersWindow || app.statePicker.open || app.inputCapture.active ||
 				                      io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 #ifdef USE_PNG
 				if (ev.type == SDL_KEYDOWN && !uiBlockingGame) {
@@ -446,6 +469,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 								frameAdvanceSession(app);
 							} else if (sym == SDLK_r) {
 								app.hasPrevUploadFrame = false;
+								resetShaderPipelineHistory(app);
 								clearVideoLayerPlacementOffsets(app);
 								mCoreThreadReset(&app.thread);
 							} else if (sym == SDLK_b) {
@@ -536,7 +560,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		bool allowUiKeyboardNav = (app.state != SESSION_RUNNING) || app.showControlsWindow || app.showRomInfoWindow ||
 		                          app.showAutofireWindow || app.showLayerPlacementWindow || app.showCheatsWindow ||
 		                          app.showOverridesWindow || app.showSensorsWindow || app.showLogWindow ||
-		                          app.showSettingsWindow || app.showAboutWindow || app.statePicker.open ||
+		                          app.showSettingsWindow || app.showAboutWindow || app.showShadersWindow || app.statePicker.open ||
 		                          app.wasUiPopupOpen || app.showMenuInFullscreen;
 		bool allowUiGamepadNav = allowUiKeyboardNav && !app.inputCapture.active;
 		if (allowUiKeyboardNav) {
@@ -563,11 +587,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 			ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
 		}
 
-#ifdef RBGBA_UI_USE_GLES
 		ImGui_ImplOpenGL3_NewFrame();
-#else
-		ImGui_ImplOpenGL2_NewFrame();
-#endif
 		ImGui_ImplSDL2_NewFrame();
 		ImGui::NewFrame();
 
@@ -575,7 +595,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 			bool uiBlockingGame = app.showControlsWindow || app.showRomInfoWindow || app.showAutofireWindow ||
 			                      app.showLayerPlacementWindow || app.showCheatsWindow || app.showOverridesWindow ||
 			                      app.showSensorsWindow || app.showLogWindow || app.showSettingsWindow ||
-			                      app.showAboutWindow || app.statePicker.open || app.inputCapture.active ||
+			                      app.showAboutWindow || app.showShadersWindow || app.statePicker.open || app.inputCapture.active ||
 			                      app.showMenuInFullscreen || io.WantTextInput ||
 			                      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 			if (uiBlockingGame) {
@@ -633,6 +653,9 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		if (app.showAboutWindow) {
 			renderAboutWindow(app);
 		}
+		if (app.showShadersWindow) {
+			renderShadersWindow(app);
+		}
 		renderSavestatePickerModal(app);
 #ifndef _WIN32
 		renderFileBrowserModal(app);
@@ -645,22 +668,15 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 		glViewport(0, 0, winW, winH);
 		glClearColor(0.06f, 0.07f, 0.09f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT);
-#ifdef RBGBA_UI_USE_GLES
 		ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-#else
-		ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
-#endif
 		SDL_GL_SwapWindow(app.window);
 	}
 
 	stopSession(app, false);
 	saveAppConfig(app);
 
-#ifdef RBGBA_UI_USE_GLES
+	deinitShaderPipeline(app);
 	ImGui_ImplOpenGL3_Shutdown();
-#else
-	ImGui_ImplOpenGL2_Shutdown();
-#endif
 	ImGui_ImplSDL2_Shutdown();
 	ImGui::DestroyContext();
 

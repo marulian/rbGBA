@@ -197,6 +197,7 @@ void renderMainMenuBar(AppRuntime& app) {
 			ImGui::Separator();
 			if (ImGui::MenuItem("Reset Game", "Ctrl+R", false, !app.isNetplay)) {
 				app.hasPrevUploadFrame = false;
+				resetShaderPipelineHistory(app);
 				clearVideoLayerPlacementOffsets(app);
 				mCoreThreadReset(&app.thread);
 			}
@@ -370,6 +371,16 @@ void renderMainMenuBar(AppRuntime& app) {
 		}
 		if (ImGui::MenuItem("Bilinear Filtering", nullptr, &app.settings.linearFilter)) {
 			saveAppConfig(app);
+		}
+		if (ImGui::MenuItem("Shaders...", nullptr, app.showShadersWindow)) {
+			if (app.showShadersWindow) {
+				app.showShadersWindow = false;
+			} else {
+				openShadersWindow(app);
+			}
+		}
+		if (ImGui::IsItemHovered()) {
+			ImGui::SetTooltip("Active: %s", getActiveShaderDisplayName(app).c_str());
 		}
 		if (ImGui::BeginMenu("Frameskip", !app.isNetplay)) {
 			for (int i = 0; i <= 10; ++i) {

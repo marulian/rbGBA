@@ -129,16 +129,15 @@ if((BUILD_GL OR BUILD_GLES2 OR BUILD_GLES3) AND SDL_VERSION EQUAL "2")
 		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-launcher.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-controls.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-gameview.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/ui/ui-shaders.cpp
 		${IMGUI_DIR}/imgui.cpp
 		${IMGUI_DIR}/imgui_draw.cpp
 		${IMGUI_DIR}/imgui_tables.cpp
 		${IMGUI_DIR}/imgui_widgets.cpp
-		${IMGUI_DIR}/backends/imgui_impl_sdl2.cpp)
-	if(BUILD_GL AND NOT ANDROID)
-		list(APPEND MAIN_SRC ${IMGUI_DIR}/backends/imgui_impl_opengl2.cpp)
-	else()
+		${IMGUI_DIR}/backends/imgui_impl_sdl2.cpp
+		${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
+	if(NOT (BUILD_GL AND NOT ANDROID))
 		set(RBGBA_UI_USE_GLES ON)
-		list(APPEND MAIN_SRC ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
 	endif()
 	if(WIN32)
 		list(APPEND SDL_LIBRARY comdlg32 ole32 shell32 uuid)
@@ -194,6 +193,7 @@ endif()
 install(TARGETS ${BINARY_NAME}-sdl DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT ${BINARY_NAME}-sdl)
 if(UNIX AND NOT ANDROID)
 	install(FILES ${PROJECT_SOURCE_DIR}/doc/mgba.6 DESTINATION ${MANDIR}/man6 COMPONENT ${BINARY_NAME}-sdl)
+	install(DIRECTORY ${PROJECT_SOURCE_DIR}/res/shaders DESTINATION ${CMAKE_INSTALL_DATADIR}/rbGBA COMPONENT ${BINARY_NAME}-sdl)
 endif()
 
 debug_strip(${BINARY_NAME}-sdl)

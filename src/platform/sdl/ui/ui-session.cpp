@@ -78,6 +78,7 @@ void ensureVideoBuffers(AppRuntime& app, unsigned w, unsigned h) {
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei) w, (GLsizei) h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 	app.texW = (int) w;
 	app.texH = (int) h;
+	notifyShaderVideoSizeChanged(app, (int) w, (int) h);
 }
 
 void uploadGameFrame(AppRuntime& app) {
@@ -108,8 +109,12 @@ void uploadGameFrame(AppRuntime& app) {
 		}
 	}
 	app.hasPrevUploadFrame = true;
-	glBindTexture(GL_TEXTURE_2D, app.gameTex);
-	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei) w, (GLsizei) h, GL_RGBA, GL_UNSIGNED_BYTE, app.uploadBuffer);
+	if (isShaderPipelineActive(app)) {
+		uploadShaderGameFrame(app, app.uploadBuffer, (int) w, (int) h);
+	} else {
+		glBindTexture(GL_TEXTURE_2D, app.gameTex);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei) w, (GLsizei) h, GL_RGBA, GL_UNSIGNED_BYTE, app.uploadBuffer);
+	}
 }
 
 static struct mCore* createNetplayAuxCore(AppRuntime& app, const char* romPath) {
@@ -271,6 +276,8 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	app.showSensorsWindow = false;
 	app.hideMenuBar = false;
 	app.hasPrevUploadFrame = false;
+	resetShaderPipelineHistory(app);
+	app.shader.frameUploaded = false;
 	app.pausedByFocus = false;
 	app.gamesharkButtonHeld = false;
 	app.gamesharkWidgetHeld = false;
@@ -429,6 +436,8 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 	resetAvChannelStates(app);
 	app.hideMenuBar = false;
 	app.hasPrevUploadFrame = false;
+	resetShaderPipelineHistory(app);
+	app.shader.frameUploaded = false;
 
 	std::string title = "rbGBA - " + app.activeRomName;
 	SDL_SetWindowTitle(app.window, title.c_str());
@@ -767,6 +776,7 @@ void finishNetplayHandshake(AppRuntime& app) {
 		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei) app.gameW, (GLsizei) app.gameH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 		app.texW = (int) app.gameW;
 		app.texH = (int) app.gameH;
+		notifyShaderVideoSizeChanged(app, (int) app.gameW, (int) app.gameH);
 	}
 
 	attachPlayerToCore(app);
@@ -812,6 +822,8 @@ void finishNetplayHandshake(AppRuntime& app) {
 	resetAvChannelStates(app);
 	app.hideMenuBar = false;
 	app.hasPrevUploadFrame = false;
+	resetShaderPipelineHistory(app);
+	app.shader.frameUploaded = false;
 	char title[512];
 	snprintf(title, sizeof(title), "rbGBA - Netplay P%d/%d - %s",
 	         app.netplayCtx.localPlayer + 1,

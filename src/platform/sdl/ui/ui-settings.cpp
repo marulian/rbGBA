@@ -185,6 +185,19 @@ void renderSettingsWindow(AppRuntime& app) {
 				ImGui::Checkbox("Integer Scaling", &app.settings.integerScaling);
 				ImGui::Checkbox("Interframe Blending", &app.settings.interframeBlending);
 				ImGui::Checkbox("Bilinear Filtering", &app.settings.linearFilter);
+				ImGui::AlignTextToFramePadding();
+				ImGui::Text("Active Shader: %s", getActiveShaderDisplayName(app).c_str());
+				ImGui::SameLine();
+				if (ImGui::Button("Configure Shaders...")) {
+					openShadersWindow(app);
+				}
+				if (hasCustomShaderActive(app)) {
+					ImGui::SameLine();
+					if (ImGui::Button("Clear Shader")) {
+						clearCustomShader(app);
+						saveShaderSettings(app);
+					}
+				}
 				ImGui::Checkbox("Video Sync", &app.settings.videoSync);
 				ImGui::SliderInt("Frameskip", &app.settings.frameskip, 0, 10, "%d", ImGuiSliderFlags_AlwaysClamp);
 				ImGui::SetNextItemWidth(160.0f);
