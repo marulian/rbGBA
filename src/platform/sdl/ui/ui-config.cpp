@@ -626,8 +626,14 @@ void syncCoreConfigFromSettings(AppRuntime& app) {
 	} else {
 		ConfigurationClearValue(&cfg->configTable, cfg->port, "logFile");
 	}
-	if (app.uiLogger.d.filter) {
+	if (app.uiLogger.filterInit) {
+		if (app.uiLogger.lockInit) {
+			MutexLock(&app.uiLogger.lock);
+		}
 		mLogFilterSave(&app.uiLogger.filter, cfg);
+		if (app.uiLogger.lockInit) {
+			MutexUnlock(&app.uiLogger.lock);
+		}
 	}
 	mCoreConfigSetFloatValue(cfg, "fastForwardRatio", s.fastForwardRatio);
 	mCoreConfigSetIntValue(cfg, "rewindEnable", s.rewindEnable ? 1 : 0);
@@ -864,6 +870,8 @@ void reloadActiveCoreConfig(AppRuntime& app) {
 		if (dev) {
 			dev->autosave = app.settings.cheatAutosave;
 		}
+		mCoreThreadRunAheadMarkDirty(&app.thread);
+		app.hasPrevUploadFrame = false;
 		if (app.thread.impl) {
 			mCoreRewindContextDeinit(&app.thread.impl->rewind);
 		}
@@ -874,6 +882,8 @@ void reloadActiveCoreConfig(AppRuntime& app) {
 			ensureVideoBuffers(app, curW, curH);
 		}
 		mCoreThreadContinue(&app.thread);
+		app.baseFpsTarget = app.settings.fpsTarget;
+		applyFastForwardState(app, false);
 	}
 }
 

@@ -298,6 +298,7 @@ struct LogEntry {
 struct UiLogger {
 	struct mLogger d = {};
 	struct mLogFilter filter = {};
+	bool filterInit = false;
 	Mutex lock;
 	bool lockInit = false;
 	std::deque<LogEntry> entries;
@@ -474,6 +475,7 @@ struct AppRuntime {
 	bool showAboutWindow = false;
 
 	bool gamesharkButtonHeld = false;
+	bool gamesharkWidgetHeld = false;
 	int selectedCheatSet = -1;
 	int cheatCodeType = 0;
 	char cheatSetNameBuf[128] = {};

@@ -584,7 +584,7 @@ void renderMainMenuBar(AppRuntime& app) {
 		if (ImGui::MenuItem("Hold GameShark Button", nullptr, &gsHeld, singlePlayerRunning)) {
 			setGamesharkButton(app, gsHeld);
 		}
-		if (ImGui::MenuItem("Game Overrides...", nullptr, app.showOverridesWindow, singlePlayerRunning)) {
+		if (ImGui::MenuItem("Game Overrides...", nullptr, app.showOverridesWindow, singlePlayerRunning && !app.isBiosSession)) {
 			if (app.showOverridesWindow) {
 				app.showOverridesWindow = false;
 			} else {

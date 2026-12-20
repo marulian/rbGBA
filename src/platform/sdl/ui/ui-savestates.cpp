@@ -140,6 +140,8 @@ bool loadStateSlot(AppRuntime& app, int slot) {
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
 		app.hasPrevUploadFrame = false;
+		app.selectedCheatSet = -1;
+		app.cheatRenameBuf[0] = '\0';
 	} else if (snap) {
 		snap->close(snap);
 	}
@@ -199,6 +201,8 @@ bool loadStateFromFile(AppRuntime& app, const std::string& path) {
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
 		app.hasPrevUploadFrame = false;
+		app.selectedCheatSet = -1;
+		app.cheatRenameBuf[0] = '\0';
 	} else if (snap) {
 		snap->close(snap);
 	}
@@ -227,6 +231,8 @@ bool undoLoadState(AppRuntime& app) {
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		app.forceFrameRefresh = true;
 		app.hasPrevUploadFrame = false;
+		app.selectedCheatSet = -1;
+		app.cheatRenameBuf[0] = '\0';
 	}
 	mCoreThreadContinue(&app.thread);
 

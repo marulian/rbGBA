@@ -273,6 +273,7 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	app.hasPrevUploadFrame = false;
 	app.pausedByFocus = false;
 	app.gamesharkButtonHeld = false;
+	app.gamesharkWidgetHeld = false;
 	app.selectedCheatSet = -1;
 	app.isNetplay = false;
 	app.state = SESSION_IDLE;
@@ -412,6 +413,7 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 	app.rewindingHeld = false;
 	app.pausedByFocus = false;
 	app.gamesharkButtonHeld = false;
+	app.gamesharkWidgetHeld = false;
 	app.selectedCheatSet = -1;
 	clearSavestateUndoBuffers(app);
 	clearAllAutofire(app);

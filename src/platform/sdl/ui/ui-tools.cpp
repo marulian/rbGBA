@@ -52,14 +52,44 @@ static const char* logLevelName(enum mLogLevel level) {
 	}
 }
 
+static bool containsCaseInsensitive(const std::string& haystack, const char* needle) {
+	if (!needle || !needle[0]) {
+		return true;
+	}
+	size_t needleLen = strlen(needle);
+	if (haystack.size() < needleLen) {
+		return false;
+	}
+	for (size_t i = 0; i <= haystack.size() - needleLen; ++i) {
+		bool match = true;
+		for (size_t j = 0; j < needleLen; ++j) {
+			if (tolower((unsigned char) haystack[i + j]) != tolower((unsigned char) needle[j])) {
+				match = false;
+				break;
+			}
+		}
+		if (match) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void uiLogCallback(struct mLogger* logger, int category, enum mLogLevel level, const char* format, va_list args) {
 	if (!logger) {
 		return;
 	}
-	if (logger->filter && !mLogFilterTest(logger->filter, category, level)) {
+	UiLogger* ui = (UiLogger*) logger;
+
+	if (ui->lockInit) {
+		MutexLock(&ui->lock);
+	}
+	if (ui->filterInit && !mLogFilterTest(&ui->filter, category, level)) {
+		if (ui->lockInit) {
+			MutexUnlock(&ui->lock);
+		}
 		return;
 	}
-	UiLogger* ui = (UiLogger*) logger;
 
 	char msgBuf[1024];
 	vsnprintf(msgBuf, sizeof(msgBuf), format, args);
@@ -70,9 +100,6 @@ static void uiLogCallback(struct mLogger* logger, int category, enum mLogLevel l
 		catName = "Core";
 	}
 
-	if (ui->lockInit) {
-		MutexLock(&ui->lock);
-	}
 	if (ui->entries.size() >= ui->maxEntries) {
 		ui->entries.pop_front();
 	}
@@ -104,12 +131,16 @@ void initUiLogger(AppRuntime& app) {
 		MutexInit(&l.lock);
 		l.lockInit = true;
 	}
+	MutexLock(&l.lock);
 	mLogFilterInit(&l.filter);
+	l.filterInit = true;
 	l.filter.defaultLevels = mLOG_WARN | mLOG_ERROR | mLOG_FATAL;
 	mLogFilterSet(&l.filter, "gba.bios", mLOG_STUB | mLOG_FATAL);
 	mLogFilterSet(&l.filter, "core.status", mLOG_ALL & ~mLOG_DEBUG);
 	l.d.log = uiLogCallback;
-	l.d.filter = &l.filter;
+	// Leave d.filter null so mLog() always routes into uiLogCallback where filter is checked under ui->lock.
+	l.d.filter = nullptr;
+	MutexUnlock(&l.lock);
 	applyLoggerConfig(app);
 	mLogSetDefaultLogger(&l.d);
 }
@@ -126,10 +157,11 @@ void deinitUiLogger(AppRuntime& app) {
 		l.logFile->close(l.logFile);
 		l.logFile = nullptr;
 	}
-	if (l.d.filter) {
+	if (l.filterInit) {
 		mLogFilterDeinit(&l.filter);
-		l.d.filter = nullptr;
+		l.filterInit = false;
 	}
+	l.d.filter = nullptr;
 	if (l.lockInit) {
 		MutexUnlock(&l.lock);
 		MutexDeinit(&l.lock);
@@ -142,7 +174,7 @@ void applyLoggerConfig(AppRuntime& app) {
 	if (l.lockInit) {
 		MutexLock(&l.lock);
 	}
-	if (app.coreConfigInit && l.d.filter) {
+	if (app.coreConfigInit && l.filterInit) {
 		mLogFilterLoad(&l.filter, &app.coreConfig);
 		if (!mLogFilterLevels(&l.filter, mLogCategoryById("gba.bios"))) {
 			mLogFilterSet(&l.filter, "gba.bios", mLOG_STUB | mLOG_FATAL);
@@ -296,6 +328,8 @@ bool loadCheatsFromFile(AppRuntime& app, const std::string& path) {
 	if (ok) {
 		mCoreThreadRunAheadMarkDirty(&app.thread);
 		mCheatAutosave(dev);
+		app.selectedCheatSet = -1;
+		app.cheatRenameBuf[0] = '\0';
 	}
 	mCoreThreadContinue(&app.thread);
 
@@ -347,14 +381,12 @@ void setGamesharkButton(AppRuntime& app, bool down) {
 
 void renderCheatsWindow(AppRuntime& app) {
 	if (!app.showCheatsWindow) {
-		if (app.gamesharkButtonHeld) {
-			setGamesharkButton(app, false);
-		}
 		return;
 	}
 	if (app.state != SESSION_RUNNING || !app.core || app.isNetplay || !app.thread.impl) {
 		app.showCheatsWindow = false;
-		if (app.gamesharkButtonHeld) {
+		if (app.gamesharkWidgetHeld) {
+			app.gamesharkWidgetHeld = false;
 			setGamesharkButton(app, false);
 		}
 		return;
@@ -388,7 +420,8 @@ void renderCheatsWindow(AppRuntime& app) {
 		ImGui::SameLine();
 		ImGui::Button("Hold GameShark Button");
 		bool btnActive = ImGui::IsItemActive();
-		if (btnActive != app.gamesharkButtonHeld) {
+		if (btnActive != app.gamesharkWidgetHeld) {
+			app.gamesharkWidgetHeld = btnActive;
 			setGamesharkButton(app, btnActive);
 		}
 
@@ -578,6 +611,10 @@ void renderCheatsWindow(AppRuntime& app) {
 		ImGui::EndChild();
 	}
 	ImGui::End();
+	if (!app.showCheatsWindow && app.gamesharkWidgetHeld) {
+		app.gamesharkWidgetHeld = false;
+		setGamesharkButton(app, false);
+	}
 }
 
 void openGameOverridesWindow(AppRuntime& app) {
@@ -681,6 +718,10 @@ static void applyAndSaveOverride(AppRuntime& app, bool resetCore) {
 
 	if (ed.platform == (int) mPLATFORM_GBA) {
 #ifdef M_CORE_GBA
+		if (!ed.gbaId[0]) {
+			showOsdToast(app, "No cartridge loaded for override", true);
+			return;
+		}
 		struct GBACartridgeOverride ov;
 		memset(&ov, 0, sizeof(ov));
 		memcpy(ov.id, ed.gbaId, 4);
@@ -694,15 +735,9 @@ static void applyAndSaveOverride(AppRuntime& app, bool resetCore) {
 			if (ed.hwLight) ov.hardware |= HW_LIGHT_SENSOR;
 			if (ed.hwTilt) ov.hardware |= HW_TILT;
 			if (ed.hwRumble) ov.hardware |= HW_RUMBLE;
+			if (ed.hwGbPlayer) ov.hardware |= HW_GB_PLAYER_DETECTION;
 		}
-		if (ed.hwGbPlayer) {
-			if (ov.hardware == HW_NO_OVERRIDE) {
-				ov.hardware = HW_GB_PLAYER_DETECTION;
-			} else {
-				ov.hardware |= HW_GB_PLAYER_DETECTION;
-			}
-		}
-		ov.vbaBugCompat = (ed.vbaBugCompatMode == 1);
+		ov.vbaBugCompat = (ed.vbaBugCompatMode == 0) ? app.settings.vbaBugCompat : (ed.vbaBugCompatMode == 1);
 		ov.idleLoop = GBA_IDLE_LOOP_NONE;
 		if (ed.idleLoopBuf[0]) {
 			char* end = nullptr;
@@ -712,6 +747,14 @@ static void applyAndSaveOverride(AppRuntime& app, bool resetCore) {
 			}
 		}
 		GBAOverrideSave(cfg, &ov);
+		// GBAOverrideSave writes idleLoop in decimal while GBAOverrideFindConfig parses hex.
+		if (ov.idleLoop != GBA_IDLE_LOOP_NONE) {
+			char section[16];
+			char hexBuf[16];
+			snprintf(section, sizeof(section), "override.%c%c%c%c", ov.id[0], ov.id[1], ov.id[2], ov.id[3]);
+			snprintf(hexBuf, sizeof(hexBuf), "%X", ov.idleLoop);
+			ConfigurationSetValue(cfg, section, "idleLoop", hexBuf);
+		}
 		saveAppConfig(app);
 		if (resetCore) {
 			mCoreThreadInterrupt(&app.thread);
@@ -794,8 +837,8 @@ void renderGameOverridesWindow(AppRuntime& app) {
 			ImGui::Checkbox("Tilt Sensor", &ed.hwTilt);
 			ImGui::SameLine();
 			ImGui::Checkbox("Rumble", &ed.hwRumble);
-			ImGui::EndDisabled();
 			ImGui::Checkbox("Game Boy Player Detection", &ed.hwGbPlayer);
+			ImGui::EndDisabled();
 
 			static const char* kVbaModes[] = {"Default", "Force Enabled", "Force Disabled"};
 			ImGui::Combo("VBA Bug Compatibility", &ed.vbaBugCompatMode, kVbaModes, 3);
@@ -884,9 +927,11 @@ void renderGameOverridesWindow(AppRuntime& app) {
 		if (ImGui::Button("Clear Saved", ImVec2(100.0f, 0.0f))) {
 			struct Configuration* cfg = mCoreConfigGetOverrides(&app.coreConfig);
 			if (ed.platform == (int) mPLATFORM_GBA) {
-				char section[16];
-				snprintf(section, sizeof(section), "override.%c%c%c%c", ed.gbaId[0], ed.gbaId[1], ed.gbaId[2], ed.gbaId[3]);
-				ConfigurationDeleteSection(cfg, section);
+				if (ed.gbaId[0]) {
+					char section[16];
+					snprintf(section, sizeof(section), "override.%c%c%c%c", ed.gbaId[0], ed.gbaId[1], ed.gbaId[2], ed.gbaId[3]);
+					ConfigurationDeleteSection(cfg, section);
+				}
 			} else if (ed.platform == (int) mPLATFORM_GB) {
 				char section[24];
 				snprintf(section, sizeof(section), "gb.override.%08X", ed.gbHeaderCrc32);
@@ -1067,22 +1112,36 @@ void renderLogViewerWindow(AppRuntime& app) {
 			{"Stub", mLOG_STUB},
 			{"Game Error", mLOG_GAME_ERROR}
 		};
+		if (app.uiLogger.lockInit) {
+			MutexLock(&app.uiLogger.lock);
+		}
+		int defLevels = app.uiLogger.filter.defaultLevels;
+		if (app.uiLogger.lockInit) {
+			MutexUnlock(&app.uiLogger.lock);
+		}
 		bool levelsChanged = false;
 		for (int i = 0; i < 7; ++i) {
 			if (i > 0) {
 				ImGui::SameLine();
 			}
-			bool on = (app.uiLogger.filter.defaultLevels & kLevels[i].bit) != 0;
+			bool on = (defLevels & kLevels[i].bit) != 0;
 			if (ImGui::Checkbox(kLevels[i].name, &on)) {
 				if (on) {
-					app.uiLogger.filter.defaultLevels |= kLevels[i].bit;
+					defLevels |= kLevels[i].bit;
 				} else {
-					app.uiLogger.filter.defaultLevels &= ~kLevels[i].bit;
+					defLevels &= ~kLevels[i].bit;
 				}
 				levelsChanged = true;
 			}
 		}
 		if (levelsChanged) {
+			if (app.uiLogger.lockInit) {
+				MutexLock(&app.uiLogger.lock);
+			}
+			app.uiLogger.filter.defaultLevels = defLevels;
+			if (app.uiLogger.lockInit) {
+				MutexUnlock(&app.uiLogger.lock);
+			}
 			saveAppConfig(app);
 		}
 
@@ -1120,8 +1179,6 @@ void renderLogViewerWindow(AppRuntime& app) {
 			                });
 		}
 
-		ImGui::Separator();
-
 		std::vector<LogEntry> filtered;
 		if (app.uiLogger.lockInit) {
 			MutexLock(&app.uiLogger.lock);
@@ -1131,8 +1188,9 @@ void renderLogViewerWindow(AppRuntime& app) {
 			if (app.logCategoryFilter >= 0 && e.category != app.logCategoryFilter) {
 				continue;
 			}
-			if (app.logSearchBuf[0] && e.message.find(app.logSearchBuf) == std::string::npos &&
-			    e.categoryName.find(app.logSearchBuf) == std::string::npos) {
+			if (app.logSearchBuf[0] &&
+			    !containsCaseInsensitive(e.message, app.logSearchBuf) &&
+			    !containsCaseInsensitive(e.categoryName, app.logSearchBuf)) {
 				continue;
 			}
 			filtered.push_back(e);
@@ -1152,6 +1210,8 @@ void renderLogViewerWindow(AppRuntime& app) {
 				showOsdToast(app, "Copied logs to clipboard");
 			}
 		}
+
+		ImGui::Separator();
 
 		ImGui::BeginChild("LogScrollArea", ImVec2(-1.0f, -1.0f), ImGuiChildFlags_Border, ImGuiWindowFlags_HorizontalScrollbar);
 		ImGuiListClipper clipper;
@@ -1176,6 +1236,10 @@ void renderLogViewerWindow(AppRuntime& app) {
 		ImGui::EndChild();
 	}
 	ImGui::End();
+	if (!app.showCheatsWindow && app.gamesharkWidgetHeld) {
+		app.gamesharkWidgetHeld = false;
+		setGamesharkButton(app, false);
+	}
 }
 
 void renderAboutWindow(AppRuntime& app) {

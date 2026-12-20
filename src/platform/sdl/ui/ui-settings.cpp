@@ -160,18 +160,18 @@ void renderSettingsWindow(AppRuntime& app) {
 				ImGui::TextUnformatted("Save State Extra Data");
 				ImGui::TextDisabled("Save:");
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Screenshot##sv", (unsigned int*) &app.settings.saveStateExtdata, SAVESTATE_SCREENSHOT);
+				ImGui::CheckboxFlags("Screenshot##sv", &app.settings.saveStateExtdata, SAVESTATE_SCREENSHOT);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Save Data##sv", (unsigned int*) &app.settings.saveStateExtdata, SAVESTATE_SAVEDATA);
+				ImGui::CheckboxFlags("Save Data##sv", &app.settings.saveStateExtdata, SAVESTATE_SAVEDATA);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Cheats##sv", (unsigned int*) &app.settings.saveStateExtdata, SAVESTATE_CHEATS);
+				ImGui::CheckboxFlags("Cheats##sv", &app.settings.saveStateExtdata, SAVESTATE_CHEATS);
 				ImGui::TextDisabled("Load:");
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Screenshot##ld", (unsigned int*) &app.settings.loadStateExtdata, SAVESTATE_SCREENSHOT);
+				ImGui::CheckboxFlags("Screenshot##ld", &app.settings.loadStateExtdata, SAVESTATE_SCREENSHOT);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Save Data##ld", (unsigned int*) &app.settings.loadStateExtdata, SAVESTATE_SAVEDATA);
+				ImGui::CheckboxFlags("Save Data##ld", &app.settings.loadStateExtdata, SAVESTATE_SAVEDATA);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Cheats##ld", (unsigned int*) &app.settings.loadStateExtdata, SAVESTATE_CHEATS);
+				ImGui::CheckboxFlags("Cheats##ld", &app.settings.loadStateExtdata, SAVESTATE_CHEATS);
 				ImGui::EndTabItem();
 			}
 
@@ -263,7 +263,11 @@ void renderSettingsWindow(AppRuntime& app) {
 					applySettingsWindowBuffers(app);
 					saveAppConfig(app);
 					mCoreConfigMakePortable(&app.coreConfig, nullptr);
-					showOsdToast(app, "Enabled portable mode");
+					if (app.state == SESSION_RUNNING) {
+						showOsdToast(app, "Enabled portable mode");
+					} else {
+						setInfoBanner(app, "Enabled portable mode.");
+					}
 				}
 #endif
 				ImGui::EndTabItem();
@@ -372,45 +376,73 @@ void renderSettingsWindow(AppRuntime& app) {
 
 				ImGui::Separator();
 				ImGui::TextUnformatted("Default Log Levels");
-				ImGui::CheckboxFlags("Fatal", (unsigned int*) &app.uiLogger.filter.defaultLevels, mLOG_FATAL);
+				if (app.uiLogger.lockInit) {
+					MutexLock(&app.uiLogger.lock);
+				}
+				int defLevels = app.uiLogger.filter.defaultLevels;
+				if (app.uiLogger.lockInit) {
+					MutexUnlock(&app.uiLogger.lock);
+				}
+				bool defChanged = false;
+				defChanged |= ImGui::CheckboxFlags("Fatal", &defLevels, mLOG_FATAL);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Error", (unsigned int*) &app.uiLogger.filter.defaultLevels, mLOG_ERROR);
+				defChanged |= ImGui::CheckboxFlags("Error", &defLevels, mLOG_ERROR);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Warn", (unsigned int*) &app.uiLogger.filter.defaultLevels, mLOG_WARN);
+				defChanged |= ImGui::CheckboxFlags("Warn", &defLevels, mLOG_WARN);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Info", (unsigned int*) &app.uiLogger.filter.defaultLevels, mLOG_INFO);
+				defChanged |= ImGui::CheckboxFlags("Info", &defLevels, mLOG_INFO);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Debug", (unsigned int*) &app.uiLogger.filter.defaultLevels, mLOG_DEBUG);
+				defChanged |= ImGui::CheckboxFlags("Debug", &defLevels, mLOG_DEBUG);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Stub", (unsigned int*) &app.uiLogger.filter.defaultLevels, mLOG_STUB);
+				defChanged |= ImGui::CheckboxFlags("Stub", &defLevels, mLOG_STUB);
 				ImGui::SameLine();
-				ImGui::CheckboxFlags("Game Error", (unsigned int*) &app.uiLogger.filter.defaultLevels, mLOG_GAME_ERROR);
+				defChanged |= ImGui::CheckboxFlags("Game Error", &defLevels, mLOG_GAME_ERROR);
+				if (defChanged) {
+					if (app.uiLogger.lockInit) {
+						MutexLock(&app.uiLogger.lock);
+					}
+					app.uiLogger.filter.defaultLevels = defLevels;
+					if (app.uiLogger.lockInit) {
+						MutexUnlock(&app.uiLogger.lock);
+					}
+				}
 
 				ImGui::Separator();
 				ImGui::TextUnformatted("Per-Category Overrides");
-				if (ImGui::BeginTable("LogCatTable", 6, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY, ImVec2(0.0f, 200.0f))) {
+				if (ImGui::BeginTable("LogCatTable", 9, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY, ImVec2(0.0f, 200.0f))) {
 					ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch);
-					ImGui::TableSetupColumn("Fatal", ImGuiTableColumnFlags_WidthFixed, 48.0f);
-					ImGui::TableSetupColumn("Error", ImGuiTableColumnFlags_WidthFixed, 48.0f);
-					ImGui::TableSetupColumn("Warn", ImGuiTableColumnFlags_WidthFixed, 48.0f);
-					ImGui::TableSetupColumn("Info", ImGuiTableColumnFlags_WidthFixed, 48.0f);
-					ImGui::TableSetupColumn("Reset", ImGuiTableColumnFlags_WidthFixed, 56.0f);
+					ImGui::TableSetupColumn("Fatal", ImGuiTableColumnFlags_WidthFixed, 40.0f);
+					ImGui::TableSetupColumn("Error", ImGuiTableColumnFlags_WidthFixed, 40.0f);
+					ImGui::TableSetupColumn("Warn", ImGuiTableColumnFlags_WidthFixed, 40.0f);
+					ImGui::TableSetupColumn("Info", ImGuiTableColumnFlags_WidthFixed, 40.0f);
+					ImGui::TableSetupColumn("Debug", ImGuiTableColumnFlags_WidthFixed, 44.0f);
+					ImGui::TableSetupColumn("Stub", ImGuiTableColumnFlags_WidthFixed, 40.0f);
+					ImGui::TableSetupColumn("Game", ImGuiTableColumnFlags_WidthFixed, 42.0f);
+					ImGui::TableSetupColumn("Reset", ImGuiTableColumnFlags_WidthFixed, 52.0f);
 					ImGui::TableHeadersRow();
 
-					static const enum mLogLevel kCols[] = {mLOG_FATAL, mLOG_ERROR, mLOG_WARN, mLOG_INFO};
+					static const enum mLogLevel kCols[] = {
+						mLOG_FATAL, mLOG_ERROR, mLOG_WARN, mLOG_INFO, mLOG_DEBUG, mLOG_STUB, mLOG_GAME_ERROR
+					};
 					for (int c = 0; c < 64; ++c) {
 						const char* name = mLogCategoryName(c);
 						const char* id = mLogCategoryId(c);
 						if (!name || !id) {
 							break;
 						}
+						if (app.uiLogger.lockInit) {
+							MutexLock(&app.uiLogger.lock);
+						}
 						int cur = mLogFilterLevels(&app.uiLogger.filter, c);
 						int eff = cur ? cur : app.uiLogger.filter.defaultLevels;
+						if (app.uiLogger.lockInit) {
+							MutexUnlock(&app.uiLogger.lock);
+						}
 						ImGui::PushID(c);
 						ImGui::TableNextRow();
 						ImGui::TableNextColumn();
 						ImGui::Text("%s%s", name, cur ? " *" : "");
-						for (int k = 0; k < 4; ++k) {
+						for (int k = 0; k < 7; ++k) {
 							ImGui::TableNextColumn();
 							bool bit = (eff & kCols[k]) != 0;
 							char cbId[16];
@@ -422,12 +454,24 @@ void renderSettingsWindow(AppRuntime& app) {
 								} else {
 									next &= ~kCols[k];
 								}
+								if (app.uiLogger.lockInit) {
+									MutexLock(&app.uiLogger.lock);
+								}
 								mLogFilterSet(&app.uiLogger.filter, id, next & ~0x80);
+								if (app.uiLogger.lockInit) {
+									MutexUnlock(&app.uiLogger.lock);
+								}
 							}
 						}
 						ImGui::TableNextColumn();
 						if (cur && ImGui::SmallButton("Reset")) {
+							if (app.uiLogger.lockInit) {
+								MutexLock(&app.uiLogger.lock);
+							}
 							mLogFilterReset(&app.uiLogger.filter, id);
+							if (app.uiLogger.lockInit) {
+								MutexUnlock(&app.uiLogger.lock);
+							}
 						}
 						ImGui::PopID();
 					}
