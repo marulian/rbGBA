@@ -84,6 +84,9 @@ void initBaseOpts(struct mCoreOptions* opts) {
 	opts->resampleVideo = false;
 	opts->frameskip = 0;
 	opts->fpsTarget = 60.0f;
+	opts->audioBuffers = 1024;
+	opts->sampleRate = 44100;
+	opts->suspendScreensaver = true;
 	opts->fullscreen = 0;
 }
 
@@ -240,14 +243,30 @@ static bool getSectionBool(const struct Configuration* table, const char* sectio
 }
 
 static void loadSettingsFromCoreConfig(const struct mCoreConfig* cfg, UiSettings& s) {
-	const char* bios = mCoreConfigGetValue(cfg, "bios");
+	const char* bios = mCoreConfigGetValue(cfg, "gba.bios");
+	if (!bios || !bios[0]) {
+		bios = mCoreConfigGetValue(cfg, "bios");
+	}
 	if (bios) {
 		s.biosPath = bios;
+	}
+	const char* strVal = nullptr;
+	if ((strVal = mCoreConfigGetValue(cfg, "gb.bios")) != nullptr) {
+		s.gbBiosPath = strVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "gbc.bios")) != nullptr) {
+		s.gbcBiosPath = strVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "sgb.bios")) != nullptr) {
+		s.sgbBiosPath = strVal;
 	}
 	bool bVal = false;
 	int iVal = 0;
 	if (mCoreConfigGetBoolValue(cfg, "useBios", &bVal)) {
 		s.useBios = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "skipBios", &bVal)) {
+		s.skipBios = bVal;
 	}
 	if (mCoreConfigGetIntValue(cfg, "runAheadFrames", &iVal)) {
 		s.runAheadFrames = std::max(0, std::min(mCORE_RUNAHEAD_MAX_FRAMES, iVal));
@@ -299,10 +318,104 @@ static void loadSettingsFromCoreConfig(const struct mCoreConfig* cfg, UiSettings
 	if (mCoreConfigGetBoolValue(cfg, "muteOnMinimize", &bVal)) {
 		s.muteOnMinimize = bVal;
 	}
+	if (mCoreConfigGetBoolValue(cfg, "pauseOnFocusLost", &bVal)) {
+		s.pauseOnFocusLost = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "pauseOnMinimize", &bVal)) {
+		s.pauseOnMinimize = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "suspendScreensaver", &bVal)) {
+		s.suspendScreensaver = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "allowOpposingDirections", &bVal)) {
+		s.allowOpposingDirections = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "vbaBugCompat", &bVal)) {
+		s.vbaBugCompat = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "gba.forceGbp", &bVal)) {
+		s.forceGbp = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "threadedVideo", &bVal)) {
+		s.threadedVideo = bVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "idleOptimization")) != nullptr && strVal[0]) {
+		s.idleOptimization = strVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "cheatAutoload", &bVal)) {
+		s.cheatAutoload = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "cheatAutosave", &bVal)) {
+		s.cheatAutosave = bVal;
+	}
+	if (mCoreConfigGetIntValue(cfg, "loadStateExtdata", &iVal)) {
+		s.loadStateExtdata = iVal;
+	}
+	if (mCoreConfigGetIntValue(cfg, "saveStateExtdata", &iVal)) {
+		s.saveStateExtdata = iVal;
+	}
+	if (mCoreConfigGetIntValue(cfg, "audioBuffers", &iVal)) {
+		s.audioBuffers = std::max(256, std::min(8192, iVal));
+	}
+	if (mCoreConfigGetIntValue(cfg, "sampleRate", &iVal)) {
+		s.sampleRate = std::max(22050, std::min(96000, iVal));
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "savegamePath")) != nullptr) {
+		s.savegamePath = strVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "savestatePath")) != nullptr) {
+		s.savestatePath = strVal;
+	}
 	const char* ssPath = mCoreConfigGetValue(cfg, "screenshotPath");
 	if (ssPath) {
 		s.screenshotPath = ssPath;
 	}
+	if ((strVal = mCoreConfigGetValue(cfg, "patchPath")) != nullptr) {
+		s.patchPath = strVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "cheatsPath")) != nullptr) {
+		s.cheatsPath = strVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "logToStdout", &bVal)) {
+		s.logToStdout = bVal;
+	}
+	if (mCoreConfigGetBoolValue(cfg, "logToFile", &bVal)) {
+		s.logToFile = bVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "logFile")) != nullptr) {
+		s.logFile = strVal;
+	}
+#ifdef M_CORE_GB
+	if (mCoreConfigGetBoolValue(cfg, "sgb.borders", &bVal)) {
+		s.sgbBorders = bVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "gb.model")) != nullptr && strVal[0]) {
+		s.gbModel = strVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "sgb.model")) != nullptr && strVal[0]) {
+		s.sgbModel = strVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "cgb.model")) != nullptr && strVal[0]) {
+		s.cgbModel = strVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "cgb.hybridModel")) != nullptr && strVal[0]) {
+		s.cgbHybridModel = strVal;
+	}
+	if ((strVal = mCoreConfigGetValue(cfg, "cgb.sgbModel")) != nullptr && strVal[0]) {
+		s.cgbSgbModel = strVal;
+	}
+	if (mCoreConfigGetIntValue(cfg, "gb.colors", &iVal)) {
+		s.gbColors = iVal;
+	}
+	for (int p = 0; p < 12; ++p) {
+		char key[24];
+		snprintf(key, sizeof(key), "gb.pal[%d]", p);
+		if (mCoreConfigGetIntValue(cfg, key, &iVal)) {
+			s.gbPal[p] = ((uint32_t) iVal & 0x00FFFFFFu) | 0xFF000000u;
+			s.gbPalCustom = true;
+		}
+	}
+#endif
 	if (mCoreConfigGetFloatValue(cfg, "fastForwardRatio", &fVal)) {
 		if (fVal <= 0.0f) {
 			s.fastForwardRatio = -1.0f;
@@ -334,6 +447,7 @@ static void loadSettingsFromCoreConfig(const struct mCoreConfig* cfg, UiSettings
 	s.autoHideTouchWithGamepad = getSectionBool(tbl, "rbgba.ui", "autoHideTouchWithGamepad", s.autoHideTouchWithGamepad);
 	s.autofireOnlyWhenHeld = getSectionBool(tbl, "rbgba.ui", "autofireOnlyWhenHeld", s.autofireOnlyWhenHeld);
 	s.solarLevel = std::max(0, std::min(10, getSectionInt(tbl, "rbgba.ui", "solarLevel", s.solarLevel)));
+	s.enableRumble = getSectionBool(tbl, "rbgba.ui", "enableRumble", s.enableRumble);
 
 	// [rbgba.netplay]
 	s.netplayMode = getSectionInt(tbl, "rbgba.netplay", "mode", s.netplayMode) != 0 ? 1 : 0;
@@ -407,8 +521,30 @@ void syncCoreConfigFromSettings(AppRuntime& app) {
 	const UiSettings& s = app.settings;
 	struct mCoreConfig* cfg = &app.coreConfig;
 
-	mCoreConfigSetValue(cfg, "bios", s.biosPath.c_str());
+	if (!s.biosPath.empty()) {
+		mCoreConfigSetValue(cfg, "bios", s.biosPath.c_str());
+		mCoreConfigSetValue(cfg, "gba.bios", s.biosPath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "bios");
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "gba.bios");
+	}
+	if (!s.gbBiosPath.empty()) {
+		mCoreConfigSetValue(cfg, "gb.bios", s.gbBiosPath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "gb.bios");
+	}
+	if (!s.gbcBiosPath.empty()) {
+		mCoreConfigSetValue(cfg, "gbc.bios", s.gbcBiosPath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "gbc.bios");
+	}
+	if (!s.sgbBiosPath.empty()) {
+		mCoreConfigSetValue(cfg, "sgb.bios", s.sgbBiosPath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "sgb.bios");
+	}
 	mCoreConfigSetIntValue(cfg, "useBios", s.useBios ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "skipBios", s.skipBios ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "runAheadFrames", s.runAheadFrames);
 	mCoreConfigSetIntValue(cfg, "fullscreen", s.fullscreen ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "lockAspectRatio", s.lockAspectRatio ? 1 : 0);
@@ -420,16 +556,78 @@ void syncCoreConfigFromSettings(AppRuntime& app) {
 	mCoreConfigSetFloatValue(cfg, "fpsTarget", s.fpsTarget);
 	mCoreConfigSetIntValue(cfg, "audioSync", s.audioSync ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "videoSync", s.videoSync ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "audioBuffers", s.audioBuffers);
+	mCoreConfigSetIntValue(cfg, "sampleRate", s.sampleRate);
 	int vol = std::max(0, std::min(0x100, (s.volume * 0x100 + 50) / 100));
 	mCoreConfigSetIntValue(cfg, "volume", vol);
 	mCoreConfigSetIntValue(cfg, "mute", s.muted ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "fastForwardMute", s.fastForwardMute ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "muteOnFocusLost", s.muteOnFocusLost ? 1 : 0);
 	mCoreConfigSetIntValue(cfg, "muteOnMinimize", s.muteOnMinimize ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "pauseOnFocusLost", s.pauseOnFocusLost ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "pauseOnMinimize", s.pauseOnMinimize ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "suspendScreensaver", s.suspendScreensaver ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "allowOpposingDirections", s.allowOpposingDirections ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "vbaBugCompat", s.vbaBugCompat ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "gba.forceGbp", s.forceGbp ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "threadedVideo", s.threadedVideo ? 1 : 0);
+	mCoreConfigSetValue(cfg, "idleOptimization", s.idleOptimization.empty() ? "ignore" : s.idleOptimization.c_str());
+	mCoreConfigSetIntValue(cfg, "cheatAutoload", s.cheatAutoload ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "cheatAutosave", s.cheatAutosave ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "loadStateExtdata", s.loadStateExtdata);
+	mCoreConfigSetIntValue(cfg, "saveStateExtdata", s.saveStateExtdata);
+	if (!s.savegamePath.empty()) {
+		mCoreConfigSetValue(cfg, "savegamePath", s.savegamePath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "savegamePath");
+	}
+	if (!s.savestatePath.empty()) {
+		mCoreConfigSetValue(cfg, "savestatePath", s.savestatePath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "savestatePath");
+	}
 	if (!s.screenshotPath.empty()) {
 		mCoreConfigSetValue(cfg, "screenshotPath", s.screenshotPath.c_str());
 	} else {
 		ConfigurationClearValue(&cfg->configTable, cfg->port, "screenshotPath");
+	}
+	if (!s.patchPath.empty()) {
+		mCoreConfigSetValue(cfg, "patchPath", s.patchPath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "patchPath");
+	}
+	if (!s.cheatsPath.empty()) {
+		mCoreConfigSetValue(cfg, "cheatsPath", s.cheatsPath.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "cheatsPath");
+	}
+#ifdef M_CORE_GB
+	mCoreConfigSetIntValue(cfg, "sgb.borders", s.sgbBorders ? 1 : 0);
+	mCoreConfigSetValue(cfg, "gb.model", s.gbModel.c_str());
+	mCoreConfigSetValue(cfg, "sgb.model", s.sgbModel.c_str());
+	mCoreConfigSetValue(cfg, "cgb.model", s.cgbModel.c_str());
+	mCoreConfigSetValue(cfg, "cgb.hybridModel", s.cgbHybridModel.c_str());
+	mCoreConfigSetValue(cfg, "cgb.sgbModel", s.cgbSgbModel.c_str());
+	mCoreConfigSetIntValue(cfg, "gb.colors", s.gbColors);
+	for (int p = 0; p < 12; ++p) {
+		char key[24];
+		snprintf(key, sizeof(key), "gb.pal[%d]", p);
+		if (s.gbPalCustom) {
+			mCoreConfigSetIntValue(cfg, key, (int) (s.gbPal[p] & 0x00FFFFFFu));
+		} else {
+			ConfigurationClearValue(&cfg->configTable, cfg->port, key);
+		}
+	}
+#endif
+	mCoreConfigSetIntValue(cfg, "logToStdout", s.logToStdout ? 1 : 0);
+	mCoreConfigSetIntValue(cfg, "logToFile", s.logToFile ? 1 : 0);
+	if (!s.logFile.empty()) {
+		mCoreConfigSetValue(cfg, "logFile", s.logFile.c_str());
+	} else {
+		ConfigurationClearValue(&cfg->configTable, cfg->port, "logFile");
+	}
+	if (app.uiLogger.d.filter) {
+		mLogFilterSave(&app.uiLogger.filter, cfg);
 	}
 	mCoreConfigSetFloatValue(cfg, "fastForwardRatio", s.fastForwardRatio);
 	mCoreConfigSetIntValue(cfg, "rewindEnable", s.rewindEnable ? 1 : 0);
@@ -448,6 +646,7 @@ void syncCoreConfigFromSettings(AppRuntime& app) {
 	ConfigurationSetIntValue(tbl, "rbgba.ui", "autoHideTouchWithGamepad", s.autoHideTouchWithGamepad ? 1 : 0);
 	ConfigurationSetIntValue(tbl, "rbgba.ui", "autofireOnlyWhenHeld", s.autofireOnlyWhenHeld ? 1 : 0);
 	ConfigurationSetIntValue(tbl, "rbgba.ui", "solarLevel", s.solarLevel);
+	ConfigurationSetIntValue(tbl, "rbgba.ui", "enableRumble", s.enableRumble ? 1 : 0);
 
 	// [rbgba.netplay]
 	ConfigurationSetIntValue(tbl, "rbgba.netplay", "mode", s.netplayMode);
@@ -633,6 +832,8 @@ bool applyNetplayConfigSnapshotToCore(const NetplayLaunchParams& npParams, struc
 	mCoreConfigSetOverrideIntValue(&core->config, "rewindEnable", 0);
 	mCoreConfigSetOverrideIntValue(&core->config, "runAheadFrames", 0);
 	mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "skipBios", 0);
+	mCoreConfigSetOverrideIntValue(&core->config, "cheatAutoload", 0);
 	mCoreConfigSetOverrideIntValue(&core->config, "cheatAutosave", 0);
 	mCoreConfigSetOverrideIntValue(&core->config, "gba.forceGbp", 0);
 	mCoreConfigSetOverrideIntValue(&core->config, "allowOpposingDirections", 0);
@@ -657,6 +858,12 @@ void reloadActiveCoreConfig(AppRuntime& app) {
 		mCoreConfigSetOverrideIntValue(&app.core->config, "volume", 0x100);
 		mCoreConfigSetOverrideIntValue(&app.core->config, "mute", 0);
 		mCoreLoadForeignConfig(app.core, &app.core->config);
+		mSDLSetScreensaverSuspendable(&app.events, app.core->opts.suspendScreensaver);
+		app.core->setPeripheral(app.core, mPERIPH_RUMBLE, app.settings.enableRumble ? &app.player.rumble.d.d : nullptr);
+		struct mCheatDevice* dev = app.core->cheatDevice(app.core);
+		if (dev) {
+			dev->autosave = app.settings.cheatAutosave;
+		}
 		if (app.thread.impl) {
 			mCoreRewindContextDeinit(&app.thread.impl->rewind);
 		}

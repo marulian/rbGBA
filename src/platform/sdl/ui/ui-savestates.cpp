@@ -20,15 +20,20 @@
 namespace rbgba {
 namespace ui {
 
-static const int kSaveStateFlags = SAVESTATE_ALL;
-static const int kLoadStateFlags = SAVESTATE_SCREENSHOT | SAVESTATE_SAVEDATA | SAVESTATE_CHEATS | SAVESTATE_RTC;
+static int saveStateFlags(const AppRuntime& app) {
+	return app.settings.saveStateExtdata | SAVESTATE_RTC | SAVESTATE_METADATA;
+}
+
+static int loadStateFlags(const AppRuntime& app) {
+	return app.settings.loadStateExtdata | SAVESTATE_RTC;
+}
 
 static struct VFile* createUndoLoadSnapshot(struct mCore* core) {
 	struct VFile* vf = VFileMemChunk(nullptr, 0);
 	if (!vf) {
 		return nullptr;
 	}
-	if (!mCoreSaveStateNamed(core, vf, kSaveStateFlags)) {
+	if (!mCoreSaveStateNamed(core, vf, SAVESTATE_ALL)) {
 		vf->close(vf);
 		return nullptr;
 	}
@@ -93,7 +98,7 @@ bool saveStateSlot(AppRuntime& app, int slot) {
 	std::vector<uint8_t> prevBytes;
 	mCoreThreadInterrupt(&app.thread);
 	readAllAndClose(mCoreGetState(app.core, slot, false), prevBytes);
-	bool ok = mCoreSaveState(app.core, slot, kSaveStateFlags);
+	bool ok = mCoreSaveState(app.core, slot, saveStateFlags(app));
 	mCoreThreadContinue(&app.thread);
 
 	if (ok) {
@@ -127,7 +132,7 @@ bool loadStateSlot(AppRuntime& app, int slot) {
 		return false;
 	}
 	struct VFile* snap = createUndoLoadSnapshot(app.core);
-	bool ok = mCoreLoadStateNamed(app.core, stateVf, kLoadStateFlags);
+	bool ok = mCoreLoadStateNamed(app.core, stateVf, loadStateFlags(app));
 	stateVf->close(stateVf);
 	if (ok) {
 		commitUndoLoadSnapshot(app, snap);
@@ -160,7 +165,7 @@ bool saveStateToFile(AppRuntime& app, const std::string& path) {
 	struct VFile* vf = VFileOpen(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
 	bool ok = false;
 	if (vf) {
-		ok = mCoreSaveStateNamed(app.core, vf, kSaveStateFlags);
+		ok = mCoreSaveStateNamed(app.core, vf, saveStateFlags(app));
 		vf->close(vf);
 	}
 	mCoreThreadContinue(&app.thread);
@@ -187,7 +192,7 @@ bool loadStateFromFile(AppRuntime& app, const std::string& path) {
 
 	mCoreThreadInterrupt(&app.thread);
 	struct VFile* snap = createUndoLoadSnapshot(app.core);
-	bool ok = mCoreLoadStateNamed(app.core, vf, kLoadStateFlags);
+	bool ok = mCoreLoadStateNamed(app.core, vf, loadStateFlags(app));
 	vf->close(vf);
 	if (ok) {
 		commitUndoLoadSnapshot(app, snap);
@@ -215,7 +220,7 @@ bool undoLoadState(AppRuntime& app) {
 
 	mCoreThreadInterrupt(&app.thread);
 	app.backupLoadState->seek(app.backupLoadState, 0, SEEK_SET);
-	bool ok = mCoreLoadStateNamed(app.core, app.backupLoadState, kLoadStateFlags);
+	bool ok = mCoreLoadStateNamed(app.core, app.backupLoadState, loadStateFlags(app));
 	app.backupLoadState->close(app.backupLoadState);
 	app.backupLoadState = nullptr;
 	if (ok) {

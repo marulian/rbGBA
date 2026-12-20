@@ -569,6 +569,47 @@ void renderMainMenuBar(AppRuntime& app) {
 		ImGui::EndMenu();
 	}
 
+	if (ImGui::BeginMenu("Tools")) {
+		if (ImGui::MenuItem("Settings...", nullptr, app.showSettingsWindow)) {
+			if (app.showSettingsWindow) {
+				app.showSettingsWindow = false;
+			} else {
+				openSettingsWindow(app);
+			}
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("Cheats...", nullptr, &app.showCheatsWindow, singlePlayerRunning)) {
+		}
+		bool gsHeld = app.gamesharkButtonHeld;
+		if (ImGui::MenuItem("Hold GameShark Button", nullptr, &gsHeld, singlePlayerRunning)) {
+			setGamesharkButton(app, gsHeld);
+		}
+		if (ImGui::MenuItem("Game Overrides...", nullptr, app.showOverridesWindow, singlePlayerRunning)) {
+			if (app.showOverridesWindow) {
+				app.showOverridesWindow = false;
+			} else {
+				openGameOverridesWindow(app);
+			}
+		}
+		if (ImGui::MenuItem("Game Pak Sensors & RTC...", nullptr, app.showSensorsWindow, singlePlayerRunning)) {
+			if (app.showSensorsWindow) {
+				app.showSensorsWindow = false;
+			} else {
+				openSensorsWindow(app);
+			}
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("View Logs...", nullptr, &app.showLogWindow)) {
+		}
+		ImGui::EndMenu();
+	}
+
+	if (ImGui::BeginMenu("Help")) {
+		if (ImGui::MenuItem("About rbGBA...", nullptr, &app.showAboutWindow)) {
+		}
+		ImGui::EndMenu();
+	}
+
 	ImGui::EndMainMenuBar();
 }
 
