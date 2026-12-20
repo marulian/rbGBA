@@ -162,6 +162,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	app.window = SDL_CreateWindow("rbGBA", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, initW, initH, winFlags);
 	if (!app.window) {
 		printf("Could not create window: %s\n", SDL_GetError());
+		deinitUiLogger(app);
 		deinitAppConfig(app);
 		SDL_Quit();
 		return 1;
@@ -176,6 +177,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 	if (!app.glCtx) {
 		printf("Could not create OpenGL context: %s\n", SDL_GetError());
 		SDL_DestroyWindow(app.window);
+		deinitUiLogger(app);
 		deinitAppConfig(app);
 		SDL_Quit();
 		return 1;
@@ -336,7 +338,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
 					app.windowFocused = true;
 					applyAudioVolume(app);
-					if (app.pausedByFocus && !app.windowMinimized &&
+					if (app.pausedByFocus && (!app.settings.pauseOnMinimize || !app.windowMinimized) &&
 					    app.state == SESSION_RUNNING && !app.isNetplay && app.thread.impl) {
 						mCoreThreadUnpause(&app.thread);
 						app.pausedByFocus = false;
@@ -366,7 +368,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 				} else if (ev.window.event == SDL_WINDOWEVENT_RESTORED || ev.window.event == SDL_WINDOWEVENT_SHOWN) {
 					app.windowMinimized = false;
 					applyAudioVolume(app);
-					if (app.pausedByFocus && app.windowFocused &&
+					if (app.pausedByFocus && (!app.settings.pauseOnFocusLost || app.windowFocused) &&
 					    app.state == SESSION_RUNNING && !app.isNetplay && app.thread.impl) {
 						mCoreThreadUnpause(&app.thread);
 						app.pausedByFocus = false;
@@ -438,6 +440,7 @@ extern "C" int rbgbaRunUI(struct mArguments* initialArgs, struct mGraphicsOpts* 
 					           (sym == SDLK_p || sym == SDLK_n || sym == SDLK_r || sym == SDLK_b)) {
 						if (!ev.key.repeat) {
 							if (sym == SDLK_p) {
+								app.pausedByFocus = false;
 								mCoreThreadTogglePause(&app.thread);
 							} else if (sym == SDLK_n) {
 								frameAdvanceSession(app);

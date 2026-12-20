@@ -6,6 +6,11 @@
 #include "ui-state.h"
 
 #include <mgba/core/rewind.h>
+#ifdef M_CORE_GB
+#include <mgba/internal/gb/gb.h>
+#include <mgba/internal/gb/io.h>
+#include <mgba/internal/gb/video.h>
+#endif
 #include <mgba-util/configuration.h>
 #include <mgba-util/vfs.h>
 
@@ -752,6 +757,8 @@ static void copyAppConfigToCoreConfig(const struct mCoreConfig* src, struct mCor
 	}
 	if (mCoreConfigSaveVFile(src, vf)) {
 		vf->seek(vf, 0, SEEK_SET);
+		ConfigurationDeinit(&dst->configTable);
+		ConfigurationInit(&dst->configTable);
 		mCoreConfigLoadVFile(dst, vf);
 	}
 	vf->close(vf);
@@ -852,18 +859,102 @@ bool applyNetplayConfigSnapshotToCore(const NetplayLaunchParams& npParams, struc
 	return true;
 }
 
+static void resetClearedDir(struct VDir** slot, struct VDir* base) {
+	if (slot && *slot && *slot != base) {
+		(*slot)->close(*slot);
+	}
+	if (slot) {
+		*slot = base;
+	}
+}
+
+static void reloadSingleCoreFromAppConfig(AppRuntime& app, struct mCore* target, bool isSecondary) {
+	if (!target) {
+		return;
+	}
+	if (app.coreConfigInit) {
+		copyAppConfigToCoreConfig(&app.coreConfig, &target->config);
+	}
+	free(target->opts.bios);
+	target->opts.bios = nullptr;
+	free(target->opts.savegamePath);
+	target->opts.savegamePath = nullptr;
+	free(target->opts.savestatePath);
+	target->opts.savestatePath = nullptr;
+	free(target->opts.screenshotPath);
+	target->opts.screenshotPath = nullptr;
+	free(target->opts.patchPath);
+	target->opts.patchPath = nullptr;
+	free(target->opts.cheatsPath);
+	target->opts.cheatsPath = nullptr;
+
+	if (app.settings.savegamePath.empty()) {
+		resetClearedDir(&target->dirs.save, target->dirs.base);
+	}
+	if (app.settings.savestatePath.empty()) {
+		resetClearedDir(&target->dirs.state, target->dirs.base);
+	}
+	if (app.settings.screenshotPath.empty()) {
+		resetClearedDir(&target->dirs.screenshot, target->dirs.base);
+	}
+	if (app.settings.patchPath.empty()) {
+		resetClearedDir(&target->dirs.patch, target->dirs.base);
+	}
+	if (app.settings.cheatsPath.empty()) {
+		resetClearedDir(&target->dirs.cheats, target->dirs.base);
+	}
+
+	mCoreConfigSetOverrideIntValue(&target->config, "volume", 0x100);
+	mCoreConfigSetOverrideIntValue(&target->config, "mute", 0);
+	if (isSecondary) {
+		mCoreConfigSetOverrideIntValue(&target->config, "threadedVideo", 0);
+		mCoreConfigSetOverrideIntValue(&target->config, "cheatAutosave", 0);
+		mCoreConfigSetOverrideIntValue(&target->config, "frameskip", 0);
+	}
+	mCoreLoadForeignConfig(target, &target->config);
+
+#ifdef M_CORE_GB
+	if (target->platform(target) == mPLATFORM_GB) {
+		if (app.settings.gbPalCustom) {
+			if (target->reloadConfigOption) {
+				target->reloadConfigOption(target, "gb.pal", &target->config);
+			}
+		} else {
+			struct GB* gb = (struct GB*) target->board;
+			if (gb) {
+				for (unsigned p = 0; p < 12; ++p) {
+					GBVideoSetPalette(&gb->video, p, app.settings.gbPal[p]);
+				}
+				if (gb->model < GB_MODEL_SGB) {
+					GBVideoWritePalette(&gb->video, GB_REG_BGP, gb->memory.io[GB_REG_BGP]);
+					GBVideoWritePalette(&gb->video, GB_REG_OBP0, gb->memory.io[GB_REG_OBP0]);
+					GBVideoWritePalette(&gb->video, GB_REG_OBP1, gb->memory.io[GB_REG_OBP1]);
+				}
+			}
+		}
+	}
+#endif
+}
+
 void reloadActiveCoreConfig(AppRuntime& app) {
+	app.settings.windowScale = std::max(1, std::min(8, app.settings.windowScale));
+	app.settings.frameskip = std::max(0, std::min(10, app.settings.frameskip));
+	app.settings.volume = std::max(0, std::min(100, app.settings.volume));
+	app.settings.fpsTarget = std::max(15.0f, std::min(240.0f, app.settings.fpsTarget));
+	app.settings.rewindBufferCapacity = std::max(60, std::min(36000, app.settings.rewindBufferCapacity));
+	app.settings.rewindBufferInterval = std::max(1, std::min(60, app.settings.rewindBufferInterval));
+	app.settings.runAheadFrames = std::max(0, std::min(mCORE_RUNAHEAD_MAX_FRAMES, app.settings.runAheadFrames));
+	app.settings.autofireThreshold = std::max(1, std::min(10, app.settings.autofireThreshold));
+
 	syncCoreConfigFromSettings(app);
 	applyAudioVolume(app);
 
 	if (app.state == SESSION_RUNNING && app.core && !app.isNetplay) {
 		mCoreThreadInterrupt(&app.thread);
-		if (app.coreConfigInit) {
-			copyAppConfigToCoreConfig(&app.coreConfig, &app.core->config);
+		reloadSingleCoreFromAppConfig(app, app.core, false);
+		if (app.secondary) {
+			reloadSingleCoreFromAppConfig(app, app.secondary, true);
 		}
-		mCoreConfigSetOverrideIntValue(&app.core->config, "volume", 0x100);
-		mCoreConfigSetOverrideIntValue(&app.core->config, "mute", 0);
-		mCoreLoadForeignConfig(app.core, &app.core->config);
 		mSDLSetScreensaverSuspendable(&app.events, app.core->opts.suspendScreensaver);
 		app.core->setPeripheral(app.core, mPERIPH_RUMBLE, app.settings.enableRumble ? &app.player.rumble.d.d : nullptr);
 		struct mCheatDevice* dev = app.core->cheatDevice(app.core);

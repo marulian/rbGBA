@@ -151,10 +151,10 @@ void renderSettingsWindow(AppRuntime& app) {
 				ImGui::Separator();
 				ImGui::TextUnformatted("Rewind, Run-Ahead & Autofire");
 				ImGui::Checkbox("Enable Rewind", &app.settings.rewindEnable);
-				ImGui::SliderInt("Rewind Buffer Capacity", &app.settings.rewindBufferCapacity, 60, 3600, "%d states");
-				ImGui::SliderInt("Rewind Save Interval", &app.settings.rewindBufferInterval, 1, 10, "every %d frames");
-				ImGui::SliderInt("Run-Ahead Frames", &app.settings.runAheadFrames, 0, mCORE_RUNAHEAD_MAX_FRAMES, "%d frames");
-				ImGui::SliderInt("Autofire Threshold", &app.settings.autofireThreshold, 1, 10, "%d frames");
+				ImGui::SliderInt("Rewind Buffer Capacity", &app.settings.rewindBufferCapacity, 60, 3600, "%d states", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SliderInt("Rewind Save Interval", &app.settings.rewindBufferInterval, 1, 10, "every %d frames", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SliderInt("Run-Ahead Frames (next session)", &app.settings.runAheadFrames, 0, mCORE_RUNAHEAD_MAX_FRAMES, "%d frames", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SliderInt("Autofire Threshold", &app.settings.autofireThreshold, 1, 10, "%d frames", ImGuiSliderFlags_AlwaysClamp);
 
 				ImGui::Separator();
 				ImGui::TextUnformatted("Save State Extra Data");
@@ -178,14 +178,14 @@ void renderSettingsWindow(AppRuntime& app) {
 			if (ImGui::BeginTabItem("Audio / Video")) {
 				ImGui::Spacing();
 				ImGui::TextUnformatted("Video");
-				ImGui::SliderInt("Window Scale (1x-8x)", &app.settings.windowScale, 1, 8, "%dx");
+				ImGui::SliderInt("Window Scale (1x-8x, next session)", &app.settings.windowScale, 1, 8, "%dx", ImGuiSliderFlags_AlwaysClamp);
 				ImGui::Checkbox("Lock Frame Size", &app.settings.lockFrameSize);
 				ImGui::Checkbox("Lock Aspect Ratio", &app.settings.lockAspectRatio);
 				ImGui::Checkbox("Integer Scaling", &app.settings.integerScaling);
 				ImGui::Checkbox("Interframe Blending", &app.settings.interframeBlending);
 				ImGui::Checkbox("Bilinear Filtering", &app.settings.linearFilter);
 				ImGui::Checkbox("Video Sync", &app.settings.videoSync);
-				ImGui::SliderInt("Frameskip", &app.settings.frameskip, 0, 10);
+				ImGui::SliderInt("Frameskip", &app.settings.frameskip, 0, 10, "%d", ImGuiSliderFlags_AlwaysClamp);
 				ImGui::SetNextItemWidth(160.0f);
 				ImGui::InputFloat("FPS Target", &app.settings.fpsTarget, 1.0f, 10.0f, "%.4f");
 				app.settings.fpsTarget = std::max(15.0f, std::min(240.0f, app.settings.fpsTarget));
@@ -199,7 +199,7 @@ void renderSettingsWindow(AppRuntime& app) {
 				if (ImGui::Checkbox("Mute", &app.settings.muted)) {
 					applyAudioVolume(app);
 				}
-				if (ImGui::SliderInt("Volume", &app.settings.volume, 0, 100, "%d%%")) {
+				if (ImGui::SliderInt("Volume", &app.settings.volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
 					applyAudioVolume(app);
 				}
 				ImGui::Checkbox("Mute During Fast Forward", &app.settings.fastForwardMute);

@@ -117,7 +117,7 @@ static void uiLogCallback(struct mLogger* logger, int category, enum mLogLevel l
 		char line[1152];
 		int n = snprintf(line, sizeof(line), "[%s] %s: %s\n", logLevelName(level), catName, msgBuf);
 		if (n > 0) {
-			ui->logFile->write(ui->logFile, line, (size_t) std::min(n, (int) sizeof(line)));
+			ui->logFile->write(ui->logFile, line, (size_t) std::min(n, (int) sizeof(line) - 1));
 		}
 	}
 	if (ui->lockInit) {
@@ -134,9 +134,17 @@ void initUiLogger(AppRuntime& app) {
 	MutexLock(&l.lock);
 	mLogFilterInit(&l.filter);
 	l.filterInit = true;
-	l.filter.defaultLevels = mLOG_WARN | mLOG_ERROR | mLOG_FATAL;
-	mLogFilterSet(&l.filter, "gba.bios", mLOG_STUB | mLOG_FATAL);
-	mLogFilterSet(&l.filter, "core.status", mLOG_ALL & ~mLOG_DEBUG);
+	bool hasSavedLogLevel = app.coreConfigInit &&
+	    (ConfigurationGetValue(&app.coreConfig.configTable, app.coreConfig.port, "logLevel") != nullptr ||
+	     ConfigurationGetValue(&app.coreConfig.configTable, nullptr, "logLevel") != nullptr);
+	if (app.coreConfigInit) {
+		mLogFilterLoad(&l.filter, &app.coreConfig);
+	}
+	if (!hasSavedLogLevel) {
+		l.filter.defaultLevels = mLOG_WARN | mLOG_ERROR | mLOG_FATAL;
+		mLogFilterSet(&l.filter, "gba.bios", mLOG_STUB | mLOG_FATAL);
+		mLogFilterSet(&l.filter, "core.status", mLOG_ALL & ~mLOG_DEBUG);
+	}
 	l.d.log = uiLogCallback;
 	// Leave d.filter null so mLog() always routes into uiLogCallback where filter is checked under ui->lock.
 	l.d.filter = nullptr;
@@ -174,14 +182,10 @@ void applyLoggerConfig(AppRuntime& app) {
 	if (l.lockInit) {
 		MutexLock(&l.lock);
 	}
-	if (app.coreConfigInit && l.filterInit) {
+	if (app.coreConfigInit && l.filterInit &&
+	    (ConfigurationGetValue(&app.coreConfig.configTable, app.coreConfig.port, "logLevel") != nullptr ||
+	     ConfigurationGetValue(&app.coreConfig.configTable, nullptr, "logLevel") != nullptr)) {
 		mLogFilterLoad(&l.filter, &app.coreConfig);
-		if (!mLogFilterLevels(&l.filter, mLogCategoryById("gba.bios"))) {
-			mLogFilterSet(&l.filter, "gba.bios", mLOG_STUB | mLOG_FATAL);
-		}
-		if (!mLogFilterLevels(&l.filter, mLogCategoryById("core.status"))) {
-			mLogFilterSet(&l.filter, "core.status", mLOG_ALL & ~mLOG_DEBUG);
-		}
 	}
 	l.logToStdout = app.settings.logToStdout;
 	if (l.logFile) {
@@ -462,6 +466,8 @@ void renderCheatsWindow(AppRuntime& app) {
 		if (ImGui::SmallButton("Remove") && app.selectedCheatSet >= 0 && (size_t) app.selectedCheatSet < numSets) {
 			mCoreThreadInterrupt(&app.thread);
 			struct mCheatSet* rm = *mCheatSetsGetPointer(&dev->cheats, (size_t) app.selectedCheatSet);
+			rm->enabled = false;
+			mCheatRefresh(dev, rm);
 			mCheatRemoveSet(dev, rm);
 			mCheatSetDeinit(rm);
 			mCoreThreadRunAheadMarkDirty(&app.thread);
@@ -611,10 +617,6 @@ void renderCheatsWindow(AppRuntime& app) {
 		ImGui::EndChild();
 	}
 	ImGui::End();
-	if (!app.showCheatsWindow && app.gamesharkWidgetHeld) {
-		app.gamesharkWidgetHeld = false;
-		setGamesharkButton(app, false);
-	}
 }
 
 void openGameOverridesWindow(AppRuntime& app) {
@@ -656,7 +658,7 @@ void openGameOverridesWindow(AppRuntime& app) {
 			ed.hwGbPlayer = (hw & HW_GB_PLAYER_DETECTION) != 0;
 			ed.vbaBugCompatMode = ov.vbaBugCompat ? 1 : 0;
 			if (ov.idleLoop != GBA_IDLE_LOOP_NONE) {
-				snprintf(ed.idleLoopBuf, sizeof(ed.idleLoopBuf), "%08x", ov.idleLoop);
+				snprintf(ed.idleLoopBuf, sizeof(ed.idleLoopBuf), "%08x", (unsigned) ov.idleLoop);
 			}
 		} else if (gba) {
 			ed.gbaSaveType = (int) gba->memory.savedata.type;
@@ -669,7 +671,7 @@ void openGameOverridesWindow(AppRuntime& app) {
 			ed.hwGbPlayer = (gba->memory.hw.devices & HW_GB_PLAYER_DETECTION) != 0;
 			ed.vbaBugCompatMode = gba->vbaBugCompat ? 1 : 2;
 			if (gba->idleLoop != GBA_IDLE_LOOP_NONE) {
-				snprintf(ed.idleLoopBuf, sizeof(ed.idleLoopBuf), "%08x", gba->idleLoop);
+				snprintf(ed.idleLoopBuf, sizeof(ed.idleLoopBuf), "%08x", (unsigned) gba->idleLoop);
 			}
 		}
 #endif
@@ -685,13 +687,20 @@ void openGameOverridesWindow(AppRuntime& app) {
 		}
 		ed.gbHeaderCrc32 = ov.headerCrc32;
 		bool hasSaved = overridesCfg && GBOverrideFind(overridesCfg, &ov);
-		if (hasSaved) {
+		bool hasSavedPal = false;
+		for (int i = 0; i < 12; ++i) {
+			if (ov.gbColors[i] & 0xFF000000u) {
+				hasSavedPal = true;
+				break;
+			}
+		}
+		if (hasSaved || hasSavedPal) {
 			ed.gbModel = (int) ov.model;
 			ed.gbMbc = (int) ov.mbc;
-			for (int i = 0; i < 12; ++i) {
-				ed.gbColors[i] = ov.gbColors[i];
-				if (ov.gbColors[i] & 0xFF000000u) {
-					ed.gbColorsCustom = true;
+			if (hasSavedPal) {
+				ed.gbColorsCustom = true;
+				for (int i = 0; i < 12; ++i) {
+					ed.gbColors[i] = ov.gbColors[i];
 				}
 			}
 		} else if (gb) {
@@ -752,12 +761,30 @@ static void applyAndSaveOverride(AppRuntime& app, bool resetCore) {
 			char section[16];
 			char hexBuf[16];
 			snprintf(section, sizeof(section), "override.%c%c%c%c", ov.id[0], ov.id[1], ov.id[2], ov.id[3]);
-			snprintf(hexBuf, sizeof(hexBuf), "%X", ov.idleLoop);
+			snprintf(hexBuf, sizeof(hexBuf), "%X", (unsigned) ov.idleLoop);
 			ConfigurationSetValue(cfg, section, "idleLoop", hexBuf);
 		}
 		saveAppConfig(app);
+		mCoreThreadInterrupt(&app.thread);
+		GBAOverrideSave(mCoreConfigGetOverrides(&app.core->config), &ov);
+		if (ov.idleLoop != GBA_IDLE_LOOP_NONE) {
+			char section[16];
+			char hexBuf[16];
+			snprintf(section, sizeof(section), "override.%c%c%c%c", ov.id[0], ov.id[1], ov.id[2], ov.id[3]);
+			snprintf(hexBuf, sizeof(hexBuf), "%X", (unsigned) ov.idleLoop);
+			ConfigurationSetValue(mCoreConfigGetOverrides(&app.core->config), section, "idleLoop", hexBuf);
+		}
+		if (app.secondary) {
+			GBAOverrideSave(mCoreConfigGetOverrides(&app.secondary->config), &ov);
+			if (ov.idleLoop != GBA_IDLE_LOOP_NONE) {
+				char section[16];
+				char hexBuf[16];
+				snprintf(section, sizeof(section), "override.%c%c%c%c", ov.id[0], ov.id[1], ov.id[2], ov.id[3]);
+				snprintf(hexBuf, sizeof(hexBuf), "%X", (unsigned) ov.idleLoop);
+				ConfigurationSetValue(mCoreConfigGetOverrides(&app.secondary->config), section, "idleLoop", hexBuf);
+			}
+		}
 		if (resetCore) {
-			mCoreThreadInterrupt(&app.thread);
 			app.core->setOverride(app.core, &ov);
 			if (app.secondary) {
 				app.secondary->setOverride(app.secondary, &ov);
@@ -766,6 +793,8 @@ static void applyAndSaveOverride(AppRuntime& app, bool resetCore) {
 			clearVideoLayerPlacementOffsets(app);
 			mCoreThreadContinue(&app.thread);
 			mCoreThreadReset(&app.thread);
+		} else {
+			mCoreThreadContinue(&app.thread);
 		}
 #endif
 	} else if (ed.platform == (int) mPLATFORM_GB) {
@@ -779,9 +808,42 @@ static void applyAndSaveOverride(AppRuntime& app, bool resetCore) {
 			ov.gbColors[i] = ed.gbColorsCustom ? (ed.gbColors[i] | 0xFF000000u) : 0;
 		}
 		GBOverrideSave(cfg, &ov);
+		if (!ed.gbColorsCustom) {
+			char section[24];
+			snprintf(section, sizeof(section), "gb.override.%08X", (unsigned) ov.headerCrc32);
+			for (int i = 0; i < 12; ++i) {
+				char key[16];
+				snprintf(key, sizeof(key), "pal[%d]", i);
+				ConfigurationClearValue(cfg, section, key);
+			}
+		}
 		saveAppConfig(app);
+		mCoreThreadInterrupt(&app.thread);
+		struct Configuration* liveCfg = mCoreConfigGetOverrides(&app.core->config);
+		GBOverrideSave(liveCfg, &ov);
+		if (!ed.gbColorsCustom) {
+			char section[24];
+			snprintf(section, sizeof(section), "gb.override.%08X", (unsigned) ov.headerCrc32);
+			for (int i = 0; i < 12; ++i) {
+				char key[16];
+				snprintf(key, sizeof(key), "pal[%d]", i);
+				ConfigurationClearValue(liveCfg, section, key);
+			}
+		}
+		if (app.secondary) {
+			struct Configuration* secCfg = mCoreConfigGetOverrides(&app.secondary->config);
+			GBOverrideSave(secCfg, &ov);
+			if (!ed.gbColorsCustom) {
+				char section[24];
+				snprintf(section, sizeof(section), "gb.override.%08X", (unsigned) ov.headerCrc32);
+				for (int i = 0; i < 12; ++i) {
+					char key[16];
+					snprintf(key, sizeof(key), "pal[%d]", i);
+					ConfigurationClearValue(secCfg, section, key);
+				}
+			}
+		}
 		if (resetCore) {
-			mCoreThreadInterrupt(&app.thread);
 			app.core->setOverride(app.core, &ov);
 			if (app.secondary) {
 				app.secondary->setOverride(app.secondary, &ov);
@@ -790,6 +852,8 @@ static void applyAndSaveOverride(AppRuntime& app, bool resetCore) {
 			clearVideoLayerPlacementOffsets(app);
 			mCoreThreadContinue(&app.thread);
 			mCoreThreadReset(&app.thread);
+		} else {
+			mCoreThreadContinue(&app.thread);
 		}
 #endif
 	}
@@ -842,6 +906,9 @@ void renderGameOverridesWindow(AppRuntime& app) {
 
 			static const char* kVbaModes[] = {"Default", "Force Enabled", "Force Disabled"};
 			ImGui::Combo("VBA Bug Compatibility", &ed.vbaBugCompatMode, kVbaModes, 3);
+			if (ImGui::IsItemHovered()) {
+				ImGui::SetTooltip("Applied on Save & Apply (Reset); not persisted by mGBA override files.");
+			}
 			ImGui::InputTextWithHint("Idle Loop Address (hex)", "e.g. 800052e", ed.idleLoopBuf, sizeof(ed.idleLoopBuf), ImGuiInputTextFlags_CharsHexadecimal);
 #endif
 		} else if (ed.platform == (int) mPLATFORM_GB) {
@@ -927,17 +994,58 @@ void renderGameOverridesWindow(AppRuntime& app) {
 		if (ImGui::Button("Clear Saved", ImVec2(100.0f, 0.0f))) {
 			struct Configuration* cfg = mCoreConfigGetOverrides(&app.coreConfig);
 			if (ed.platform == (int) mPLATFORM_GBA) {
+#ifdef M_CORE_GBA
 				if (ed.gbaId[0]) {
 					char section[16];
 					snprintf(section, sizeof(section), "override.%c%c%c%c", ed.gbaId[0], ed.gbaId[1], ed.gbaId[2], ed.gbaId[3]);
 					ConfigurationDeleteSection(cfg, section);
+					if (app.core && app.thread.impl) {
+						struct GBACartridgeOverride defOv;
+						memset(&defOv, 0, sizeof(defOv));
+						memcpy(defOv.id, ed.gbaId, 4);
+						defOv.savetype = GBA_SAVEDATA_AUTODETECT;
+						defOv.hardware = HW_NO_OVERRIDE;
+						defOv.idleLoop = GBA_IDLE_LOOP_NONE;
+						GBAOverrideFind(nullptr, &defOv);
+						defOv.vbaBugCompat = app.settings.vbaBugCompat;
+						mCoreThreadInterrupt(&app.thread);
+						ConfigurationDeleteSection(mCoreConfigGetOverrides(&app.core->config), section);
+						app.core->setOverride(app.core, &defOv);
+						if (app.secondary) {
+							ConfigurationDeleteSection(mCoreConfigGetOverrides(&app.secondary->config), section);
+							app.secondary->setOverride(app.secondary, &defOv);
+						}
+						mCoreThreadContinue(&app.thread);
+					}
 				}
+#endif
 			} else if (ed.platform == (int) mPLATFORM_GB) {
+#ifdef M_CORE_GB
 				char section[24];
-				snprintf(section, sizeof(section), "gb.override.%08X", ed.gbHeaderCrc32);
+				snprintf(section, sizeof(section), "gb.override.%08X", (unsigned) ed.gbHeaderCrc32);
 				ConfigurationDeleteSection(cfg, section);
+				if (app.core && app.thread.impl) {
+					struct GBCartridgeOverride defOv;
+					memset(&defOv, 0, sizeof(defOv));
+					defOv.headerCrc32 = ed.gbHeaderCrc32;
+					defOv.model = GB_MODEL_AUTODETECT;
+					defOv.mbc = GB_MBC_AUTODETECT;
+					if (!GBOverrideFind(nullptr, &defOv) && app.settings.gbColors != GB_COLORS_NONE) {
+						GBOverrideColorFind(&defOv, (enum GBColorLookup) app.settings.gbColors);
+					}
+					mCoreThreadInterrupt(&app.thread);
+					ConfigurationDeleteSection(mCoreConfigGetOverrides(&app.core->config), section);
+					app.core->setOverride(app.core, &defOv);
+					if (app.secondary) {
+						ConfigurationDeleteSection(mCoreConfigGetOverrides(&app.secondary->config), section);
+						app.secondary->setOverride(app.secondary, &defOv);
+					}
+					mCoreThreadContinue(&app.thread);
+				}
+#endif
 			}
 			saveAppConfig(app);
+			openGameOverridesWindow(app);
 			showOsdToast(app, "Cleared saved override");
 		}
 	}
@@ -949,25 +1057,35 @@ void openSensorsWindow(AppRuntime& app) {
 		return;
 	}
 	SensorRtcEditorState& s = app.sensorEditor;
-	s.rtcMode = (int) app.core->rtc.override;
+	enum mRTCGenericType ovMode = RTC_NO_OVERRIDE;
+	int64_t ovVal = 0;
+	if (app.thread.impl) {
+		mCoreThreadInterrupt(&app.thread);
+		ovMode = app.core->rtc.override;
+		ovVal = app.core->rtc.value;
+		mCoreThreadContinue(&app.thread);
+	} else {
+		ovMode = app.core->rtc.override;
+		ovVal = app.core->rtc.value;
+	}
+	s.rtcMode = (int) ovMode;
 	if (s.rtcMode < 0 || s.rtcMode > 3) {
 		s.rtcMode = 0;
 	}
-	if (app.core->rtc.override == RTC_WALLCLOCK_OFFSET) {
-		s.offsetSeconds = (int) (app.core->rtc.value / 1000LL);
-	} else {
-		time_t t = (app.core->rtc.override == RTC_FIXED || app.core->rtc.override == RTC_FAKE_EPOCH)
-		    ? (time_t) (app.core->rtc.value / 1000LL)
-		    : time(nullptr);
-		struct tm* tmVal = localtime(&t);
-		if (tmVal) {
-			s.year = tmVal->tm_year + 1900;
-			s.month = tmVal->tm_mon + 1;
-			s.day = tmVal->tm_mday;
-			s.hour = tmVal->tm_hour;
-			s.minute = tmVal->tm_min;
-			s.second = tmVal->tm_sec;
-		}
+	if (ovMode == RTC_WALLCLOCK_OFFSET) {
+		s.offsetSeconds = (int) (ovVal / 1000LL);
+	}
+	time_t t = (ovMode == RTC_FIXED || ovMode == RTC_FAKE_EPOCH)
+	    ? (time_t) (ovVal / 1000LL)
+	    : time(nullptr);
+	struct tm* tmVal = localtime(&t);
+	if (tmVal) {
+		s.year = tmVal->tm_year + 1900;
+		s.month = tmVal->tm_mon + 1;
+		s.day = tmVal->tm_mday;
+		s.hour = tmVal->tm_hour;
+		s.minute = tmVal->tm_min;
+		s.second = tmVal->tm_sec;
 	}
 	app.showSensorsWindow = true;
 }
@@ -1236,10 +1354,6 @@ void renderLogViewerWindow(AppRuntime& app) {
 		ImGui::EndChild();
 	}
 	ImGui::End();
-	if (!app.showCheatsWindow && app.gamesharkWidgetHeld) {
-		app.gamesharkWidgetHeld = false;
-		setGamesharkButton(app, false);
-	}
 }
 
 void renderAboutWindow(AppRuntime& app) {

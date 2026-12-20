@@ -275,6 +275,10 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 	app.gamesharkButtonHeld = false;
 	app.gamesharkWidgetHeld = false;
 	app.selectedCheatSet = -1;
+	app.cheatCodeType = 0;
+	app.cheatSetNameBuf[0] = '\0';
+	app.cheatRenameBuf[0] = '\0';
+	app.cheatCodeBuf[0] = '\0';
 	app.isNetplay = false;
 	app.state = SESSION_IDLE;
 	app.activeRomName.clear();
@@ -415,6 +419,10 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 	app.gamesharkButtonHeld = false;
 	app.gamesharkWidgetHeld = false;
 	app.selectedCheatSet = -1;
+	app.cheatCodeType = 0;
+	app.cheatSetNameBuf[0] = '\0';
+	app.cheatRenameBuf[0] = '\0';
+	app.cheatCodeBuf[0] = '\0';
 	clearSavestateUndoBuffers(app);
 	clearAllAutofire(app);
 	resetAvChannelStates(app);

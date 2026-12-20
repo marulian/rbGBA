@@ -321,7 +321,7 @@ struct GameOverrideEditorState {
 	int vbaBugCompatMode = 0; // 0 = Default, 1 = On, 2 = Off
 	char idleLoopBuf[16] = {};
 
-	int gbHeaderCrc32 = 0;
+	uint32_t gbHeaderCrc32 = 0;
 	int gbModel = 0xFF;
 	int gbMbc = -1;
 	uint32_t gbColors[12] = {};
