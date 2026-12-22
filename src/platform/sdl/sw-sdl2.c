@@ -102,7 +102,9 @@ void mSDLSWRunloop(struct mSDLRenderer* renderer, void* user) {
 }
 
 void mSDLSWDeinit(struct mSDLRenderer* renderer) {
-	if (renderer->ownOutputBuffer || renderer->ratio > 1) {
+	if (renderer->ownOutputBuffer) {
 		free(renderer->outputBuffer);
+		renderer->outputBuffer = NULL;
+		renderer->ownOutputBuffer = false;
 	}
 }

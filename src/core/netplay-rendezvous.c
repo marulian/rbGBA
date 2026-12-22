@@ -10,13 +10,7 @@
 #include <time.h>
 
 static uint64_t _rvNowMs(void) {
-#ifdef _WIN32
-	return (uint64_t) GetTickCount64();
-#else
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) (ts.tv_nsec / 1000000ULL);
-#endif
+	return mNetplayMonotonicMs();
 }
 
 static bool _rvAddressEqual(const struct Address* a, const struct Address* b) {

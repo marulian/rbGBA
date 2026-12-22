@@ -12,16 +12,15 @@ CXX_GUARD_START
 
 #include <mgba/core/interface.h>
 #include <mgba/core/lockstep.h>
-#include <mgba/internal/gb/audio.h>
-#include <mgba/internal/gba/dma.h>
-#include <mgba/internal/gba/sio.h>
-#include <mgba/internal/gba/sio/lockstep.h>
 #include <mgba/core/netplay-rendezvous.h>
+#include <mgba/internal/gba/sio/lockstep.h>
 #include <mgba-util/socket.h>
 #include <mgba-util/threading.h>
 
 struct mCore;
 struct mCoreSync;
+struct mCoreMultiGBA;
+struct mCoreMultiGBASnapshot;
 
 #define mCORE_NETPLAY_MAGIC 0x4D474E50u
 #define mCORE_NETPLAY_VERSION 2u
@@ -62,8 +61,6 @@ struct mCoreNetplayConfig {
 	char roomCode[RBGBA_RV_CODE_LEN + 2];
 };
 
-struct mCoreMultiGBA;
-
 struct mNetplayLockstepUser {
 	struct mLockstepUser d;
 	struct mCoreMultiGBA* owner;
@@ -75,48 +72,6 @@ struct mNetplayRTCSource {
 	struct mRTCSource d;
 	struct mCoreMultiGBA* owner;
 };
-
-struct mCoreMultiGBASnapshot {
-	uint32_t frame;
-	int numPlayers;
-	bool valid;
-	bool sleeping[mCORE_NETPLAY_MAX_PLAYERS];
-	int64_t rtcLastLatch[mCORE_NETPLAY_MAX_PLAYERS];
-	int64_t rtcOffset[mCORE_NETPLAY_MAX_PLAYERS];
-	int savedataType[mCORE_NETPLAY_MAX_PLAYERS];
-	uint32_t savedataSize[mCORE_NETPLAY_MAX_PLAYERS];
-	struct GBAudioSquareChannel psgCh1[mCORE_NETPLAY_MAX_PLAYERS];
-	struct GBAudioSquareChannel psgCh2[mCORE_NETPLAY_MAX_PLAYERS];
-	struct GBAudioWaveChannel psgCh3[mCORE_NETPLAY_MAX_PLAYERS];
-	struct GBAudioNoiseChannel psgCh4[mCORE_NETPLAY_MAX_PLAYERS];
-	uint16_t soundcntX[mCORE_NETPLAY_MAX_PLAYERS];
-	bool psgPlaying[mCORE_NETPLAY_MAX_PLAYERS][4];
-	bool psgEnable[mCORE_NETPLAY_MAX_PLAYERS];
-	int psgFrame[mCORE_NETPLAY_MAX_PLAYERS];
-	bool psgSkipFrame[mCORE_NETPLAY_MAX_PLAYERS];
-	int32_t audioLastSample[mCORE_NETPLAY_MAX_PLAYERS];
-	unsigned audioSampleIndex[mCORE_NETPLAY_MAX_PLAYERS];
-	unsigned videoStallMask[mCORE_NETPLAY_MAX_PLAYERS];
-	struct GBADMA dma[mCORE_NETPLAY_MAX_PLAYERS][4];
-	int activeDMA[mCORE_NETPLAY_MAX_PLAYERS];
-	int performingDMA[mCORE_NETPLAY_MAX_PLAYERS];
-	bool cpuBlocked[mCORE_NETPLAY_MAX_PLAYERS];
-	bool dmaEventScheduled[mCORE_NETPLAY_MAX_PLAYERS];
-	int32_t dmaEventWhen[mCORE_NETPLAY_MAX_PLAYERS];
-	enum GBASIOMode sioMode[mCORE_NETPLAY_MAX_PLAYERS];
-	uint16_t sioSiocnt[mCORE_NETPLAY_MAX_PLAYERS];
-	uint16_t sioRcnt[mCORE_NETPLAY_MAX_PLAYERS];
-	bool sioCompleteScheduled[mCORE_NETPLAY_MAX_PLAYERS];
-	bool sioCompleteBeforeLockstep[mCORE_NETPLAY_MAX_PLAYERS];
-	int32_t sioCompleteWhen[mCORE_NETPLAY_MAX_PLAYERS];
-	uint32_t cpuPrefetch[mCORE_NETPLAY_MAX_PLAYERS][2];
-	uint32_t biosPrefetch[mCORE_NETPLAY_MAX_PLAYERS];
-	uint8_t coreState[mCORE_NETPLAY_MAX_PLAYERS][mCORE_NETPLAY_GBA_STATE_SIZE];
-	uint8_t lockstepState[mCORE_NETPLAY_MAX_PLAYERS][GBA_SIO_LOCKSTEP_STATE_SIZE];
-	uint8_t savedata[mCORE_NETPLAY_MAX_PLAYERS][mCORE_NETPLAY_MAX_SAVE_SIZE];
-};
-
-#define mCoreDualGBASnapshot mCoreMultiGBASnapshot
 
 struct mCoreMultiGBA {
 	struct mCore* cores[mCORE_NETPLAY_MAX_PLAYERS];
@@ -132,12 +87,8 @@ struct mCoreMultiGBA {
 
 	struct mCoreMultiGBASnapshot* snapshots;
 	size_t snapshotSlabSize;
-	uint8_t* checksumCoreBuf;
-	uint8_t checksumLockBuf[GBA_SIO_LOCKSTEP_STATE_SIZE];
 	bool initialized;
 };
-
-#define mCoreDualGBA mCoreMultiGBA
 
 struct mCoreNetplayInputSlot {
 	uint32_t frameTag;
@@ -165,10 +116,7 @@ struct mCoreNetplayPeer {
 	int port;
 	uint32_t clientNonce;
 	uint64_t lastRecvMs;
-	uint32_t latestFrame;
 	uint32_t ackFrame;
-	uint16_t rollbackCount;
-	struct mCoreNetplayChecksumSlot checksums[mCORE_NETPLAY_CHECKSUM_SLOTS];
 };
 
 enum mCoreNetplayRAJobType {
@@ -284,28 +232,13 @@ bool mCoreMultiGBARestoreSnapshotFrom(struct mCoreMultiGBA* multi, const struct 
 void mCoreMultiGBASaveSnapshot(struct mCoreMultiGBA* multi, uint32_t frame);
 bool mCoreMultiGBARestoreSnapshot(struct mCoreMultiGBA* multi, uint32_t frame);
 void mCoreMultiGBAStepFrame(struct mCoreMultiGBA* multi, const uint16_t keys[mCORE_NETPLAY_MAX_PLAYERS], bool suppressVisibleVideo, bool suppressVisibleAudio, struct mCoreSync* sync);
-uint32_t mCoreMultiGBAChecksum(struct mCoreMultiGBA* multi);
 uint32_t mCoreMultiGBASnapshotChecksum(const struct mCoreMultiGBASnapshot* snapshot);
-
-// 2-Player convenience wrappers
-bool mCoreDualGBAInit(struct mCoreMultiGBA* dual, struct mCore* core0, struct mCore* core1, int localPlayer, int64_t rtcEpoch);
-bool mCoreDualGBAInitEx(struct mCoreMultiGBA* dual, struct mCore* core0, struct mCore* core1, int localPlayer, int64_t rtcEpoch, bool allocSnapshotRing);
-void mCoreDualGBADeinit(struct mCoreMultiGBA* dual);
-void mCoreDualGBASaveSnapshotTo(struct mCoreMultiGBA* dual, uint32_t frame, struct mCoreMultiGBASnapshot* snap);
-bool mCoreDualGBARestoreSnapshotFrom(struct mCoreMultiGBA* dual, const struct mCoreMultiGBASnapshot* snap);
-void mCoreDualGBASaveSnapshot(struct mCoreMultiGBA* dual, uint32_t frame);
-bool mCoreDualGBARestoreSnapshot(struct mCoreMultiGBA* dual, uint32_t frame);
-void mCoreDualGBAStepFrame(struct mCoreMultiGBA* dual, uint16_t keys0, uint16_t keys1, bool suppressVisibleVideo, bool suppressVisibleAudio, struct mCoreSync* sync);
-uint32_t mCoreDualGBAChecksum(struct mCoreMultiGBA* dual);
-uint32_t mCoreDualGBASnapshotChecksum(const struct mCoreMultiGBASnapshot* snapshot);
 
 void mCoreNetplayConfigInit(struct mCoreNetplayConfig* config);
 bool mCoreNetplayInit(struct mCoreNetplayContext* ctx, const struct mCoreNetplayConfig* config);
 bool mCoreNetplayHandshakeLobby(struct mCoreNetplayContext* ctx, struct mCore* localCore, struct mCore* const* hostCores, const uint32_t* optionalSlotCrcs, const volatile bool* abortFlag);
 bool mCoreNetplayHandshakeSync(struct mCoreNetplayContext* ctx, struct mCore* const* cores, const volatile bool* abortFlag);
-bool mCoreNetplayHandshake(struct mCoreNetplayContext* ctx, struct mCore* localCore, struct mCore* remoteCore, const volatile bool* abortFlag);
 bool mCoreNetplayAttachRunAheadMulti(struct mCoreNetplayContext* ctx, struct mCore* const* raCores, bool onThread);
-bool mCoreNetplayAttachRunAhead(struct mCoreNetplayContext* ctx, struct mCore* raLocalCore, struct mCore* raRemoteCore, bool onThread);
 bool mCoreNetplayStep(struct mCoreNetplayContext* ctx, struct mCoreSync* sync, const volatile bool* abortFlag);
 void mCoreNetplayDeinit(struct mCoreNetplayContext* ctx);
 void mCoreNetplaySetLocalKeys(struct mCoreNetplayContext* ctx, uint16_t keys);

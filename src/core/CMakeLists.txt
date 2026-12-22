@@ -13,7 +13,11 @@ set(SOURCE_FILES
 	map-cache.c
 	mem-search.c
 	netplay.c
+	netplay-handshake.c
+	netplay-multi.c
+	netplay-protocol.c
 	netplay-rendezvous.c
+	netplay-runahead.c
 	rewind.c
 	run-ahead.c
 	serialize.c
