@@ -70,8 +70,14 @@ void renderControlsWindow(AppRuntime& app) {
 		return;
 	}
 
-	std::vector<rbgba::ConnectedDeviceInfo> devices = rbgba::listConnectedDevices(&app.events);
-	SDL_GameController* activeCtrl = rbgba::findSelectedController(app.settings.input, &app.events);
+	bool focused = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	rbgba::InputSnapshot liveSnap;
+	std::vector<rbgba::ConnectedDeviceInfo> devices;
+	if (!app.inputCapture.active) {
+		rbgba::captureLiveInputSnapshot(&app.events, focused, liveSnap, devices);
+	} else {
+		devices = rbgba::listConnectedDevices(&app.events);
+	}
 
 	// Input source selector
 	const char* sourceLabels[] = {
@@ -229,12 +235,35 @@ void renderControlsWindow(AppRuntime& app) {
 	}
 
 	ImGui::Spacing();
-	bool focused = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	SDL_GameController* activeCtrl = nullptr;
+	if (!devices.empty()) {
+		if (!app.settings.input.selectedDeviceGuid.empty()) {
+			for (const auto& dev : devices) {
+				if (dev.guid == app.settings.input.selectedDeviceGuid &&
+				    dev.guidOrdinal == app.settings.input.selectedDeviceOrdinal) {
+					const struct SDL_JoystickCombo* combo = SDL_JoystickListGetConstPointer(&app.events.joysticks, dev.eventIndex);
+					if (combo) {
+						activeCtrl = combo->controller;
+					}
+					break;
+				}
+			}
+		} else {
+			for (const auto& dev : devices) {
+				const struct SDL_JoystickCombo* combo = SDL_JoystickListGetConstPointer(&app.events.joysticks, dev.eventIndex);
+				if (combo && combo->controller) {
+					activeCtrl = combo->controller;
+					break;
+				}
+			}
+		}
+	}
+
 	rbgba::LiveInputEvaluation liveEval;
 	std::string rawInputsSummary;
 	if (!app.inputCapture.active) {
-		liveEval = rbgba::pollLiveGbaInputs(app.settings.input, &app.events, focused);
-		rawInputsSummary = rbgba::pollActiveRawInputsSummary(app.settings.input, &app.events, focused);
+		liveEval = rbgba::evaluateGbaInputs(app.settings.input, liveSnap);
+		rawInputsSummary = rbgba::describeActiveRawInputs(app.settings.input, liveSnap, devices);
 	}
 
 	float monitorHeight = (app.settings.input.sourceMode == rbgba::INPUT_SOURCE_BOTH && liveEval.anyKeyboardActive && liveEval.anyControllerActive) ? 98.0f : 78.0f;

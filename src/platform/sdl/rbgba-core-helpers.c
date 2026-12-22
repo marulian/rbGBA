@@ -161,10 +161,13 @@ struct mCore* rbgbaCreateRunAheadSecondaryCore(
 			mCoreConfigSetOverrideValue(&secondary->config, "threadedVideo.flushScanline", savedFlushScanline);
 		}
 		mCoreConfigSetOverrideIntValue(&secondary->config, "cheatAutosave", 0);
+		mCoreConfigSetOverrideIntValue(&secondary->config, "frameskip", 0);
 
 		if (mCoreLoadFile(secondary, romPath)) {
 			if (cliArgs) {
 				mArgumentsApplyFileLoads(cliArgs, secondary);
+			} else {
+				mCoreAutoloadPatch(secondary);
 			}
 			struct mCheatDevice* secCheats = secondary->cheatDevice(secondary);
 			if (secCheats) {

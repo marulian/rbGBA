@@ -4,6 +4,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include "ui-state.h"
+#include "../rbgba-core-helpers.h"
 
 #include <mgba/core/cheats.h>
 #include <mgba/core/serialize.h>
@@ -137,16 +138,6 @@ static struct mCore* createNetplayAuxCore(AppRuntime& app, const char* romPath) 
 	return core;
 }
 
-static void destroyAuxCore(struct mCore** corePtr) {
-	if (corePtr && *corePtr) {
-		struct mCore* core = *corePtr;
-		core->unloadROM(core);
-		mCoreConfigDeinit(&core->config);
-		core->deinit(core);
-		*corePtr = nullptr;
-	}
-}
-
 void syncPlayerJoystick(AppRuntime& app) {
 	if (app.state != SESSION_RUNNING && !app.core) {
 		return;
@@ -176,18 +167,13 @@ static void cleanupSessionCores(AppRuntime& app) {
 		app.netplayCtxInit = false;
 	}
 	for (int i = 0; i < mCORE_NETPLAY_MAX_PLAYERS; ++i) {
-		destroyAuxCore(&app.raCores[i]);
+		rbgbaDestroyAuxCore(&app.raCores[i]);
 		if (app.auxCores[i] && app.auxCores[i] != app.core) {
-			destroyAuxCore(&app.auxCores[i]);
+			rbgbaDestroyAuxCore(&app.auxCores[i]);
 		}
 		app.auxCores[i] = nullptr;
 	}
-	if (app.secondary) {
-		app.secondary->unloadROM(app.secondary);
-		mCoreConfigDeinit(&app.secondary->config);
-		app.secondary->deinit(app.secondary);
-		app.secondary = nullptr;
-	}
+	rbgbaDestroyAuxCore(&app.secondary);
 	if (app.core) {
 		app.core->unloadROM(app.core);
 		mInputMapDeinit(&app.core->inputMap);
@@ -245,15 +231,7 @@ void stopSession(AppRuntime& app, bool fromCoreExit) {
 		} else if (fromCoreExit) {
 			setInfoBanner(app, "Netplay session ended.");
 		}
-		printf("Netplay stats: players=%d slot=%d frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu audioUnderruns=%u\n",
-		       app.netplayCtx.numPlayers,
-		       app.netplayCtx.localPlayer,
-		       app.netplayCtx.multi.frame,
-		       (unsigned long long) app.netplayCtx.rollbackCount,
-		       (unsigned long long) app.netplayCtx.rollbackFramesTotal,
-		       (unsigned long long) app.netplayCtx.desyncCount,
-		       (unsigned long long) app.netplayCtx.stallsCount,
-		       audioUnderruns);
+		rbgbaLogNetplayStats(&app.netplayCtx, audioUnderruns);
 	} else if (crashed) {
 		setErrorBanner(app, "Emulation stopped because the game crashed.");
 	}
@@ -325,48 +303,12 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 	ensureVideoBuffers(app, curW, curH);
 
 	if (!isBios && core->opts.runAheadFrames > 0) {
-		const char* threadedVideoVal = mCoreConfigGetValue(&core->config, "threadedVideo");
-		const char* flushScanlineVal = mCoreConfigGetValue(&core->config, "threadedVideo.flushScanline");
-		char* savedThreadedVideo = threadedVideoVal ? strdup(threadedVideoVal) : nullptr;
-		char* savedFlushScanline = flushScanlineVal ? strdup(flushScanlineVal) : nullptr;
-
-		mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
-
-		struct mCore* sec = mCoreCreate(core->platform(core));
-		if (sec && sec->init(sec)) {
-			mCoreInitConfig(sec, RBGBA_PORT);
-			mCoreLoadForeignConfig(sec, &core->config);
-			if (savedThreadedVideo) {
-				mCoreConfigSetOverrideValue(&sec->config, "threadedVideo", savedThreadedVideo);
-			}
-			if (savedFlushScanline) {
-				mCoreConfigSetOverrideValue(&sec->config, "threadedVideo.flushScanline", savedFlushScanline);
-			}
-			mCoreConfigSetOverrideIntValue(&sec->config, "cheatAutosave", 0);
-			mCoreConfigSetOverrideIntValue(&sec->config, "frameskip", 0);
-
-			if (mCoreLoadFile(sec, romPath.c_str())) {
-				mCoreAutoloadPatch(sec);
-				if (cliArgs) {
-					mArgumentsApplyFileLoads(cliArgs, sec);
-				}
-				struct mCheatDevice* secCheats = sec->cheatDevice(sec);
-				if (secCheats) {
-					secCheats->autosave = false;
-				}
-				sec->setVideoBuffer(sec, app.outputBuffer, app.outputBufferStride);
-				attachSolarSensor(app, sec);
-				sec->reset(sec);
-				app.secondary = sec;
-			} else {
-				mCoreConfigDeinit(&sec->config);
-				sec->deinit(sec);
-			}
-		} else if (sec) {
-			free(sec);
+		app.secondary = rbgbaCreateRunAheadSecondaryCore(
+		    core, romPath.c_str(), cliArgs, RBGBA_PORT,
+		    app.outputBuffer, app.outputBufferStride);
+		if (app.secondary) {
+			attachSolarSensor(app, app.secondary);
 		}
-		free(savedThreadedVideo);
-		free(savedFlushScanline);
 	}
 
 	attachSolarSensor(app, core);
@@ -402,12 +344,7 @@ bool startPreparedSinglePlayerCore(AppRuntime& app, struct mCore* core, const st
 	}
 
 	if (!isBios && cliArgs && cliArgs->savestate) {
-		struct VFile* state = VFileOpen(cliArgs->savestate, O_RDONLY);
-		if (state) {
-			mCoreLoadStateNamed(app.core, state, SAVESTATE_RTC);
-			mCoreThreadRunAheadMarkDirty(&app.thread);
-			state->close(state);
-		}
+		rbgbaLoadSavestateFile(&app.thread, cliArgs->savestate);
 	}
 
 	mSDLSetScreensaverSuspendable(&app.events, app.core->opts.suspendScreensaver);
@@ -595,24 +532,21 @@ static THREAD_ENTRY netplayHandshakeWorker(void* param) {
 	}
 	app->netplayCtxInit = true;
 
-	const char* slotPaths[mCORE_NETPLAY_MAX_PLAYERS] = {};
+	const char* slotRoms[mCORE_NETPLAY_MAX_PLAYERS] = {};
 	for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
-		if (!p.slotRoms[s].empty()) {
-			slotPaths[s] = p.slotRoms[s].c_str();
-		} else if (s == 1 && !p.remoteRom.empty()) {
-			slotPaths[s] = p.remoteRom.c_str();
-		} else {
-			slotPaths[s] = p.localRom.c_str();
-		}
+		slotRoms[s] = p.slotRoms[s].empty() ? nullptr : p.slotRoms[s].c_str();
 	}
+	const char* remoteRom = p.remoteRom.empty() ? nullptr : p.remoteRom.c_str();
 
 	if (p.isHost) {
 		app->auxCores[0] = core;
 		for (int s = 1; s < app->netplayCtx.config.numPlayers; ++s) {
-			app->auxCores[s] = createNetplayAuxCore(*app, slotPaths[s]);
+			const char* path = rbgbaResolveNetplaySlotRom(
+			    mNETPLAY_ROLE_HOST, s, 0, p.localRom.c_str(), remoteRom, slotRoms);
+			app->auxCores[s] = createNetplayAuxCore(*app, path);
 			if (!app->auxCores[s]) {
 				snprintf(app->netplayCtx.errorMessage, sizeof(app->netplayCtx.errorMessage),
-				         "Could not load slot %d ROM: %s", s + 1, slotPaths[s]);
+				         "Could not load slot %d ROM: %s", s + 1, path);
 				app->handshakeOk = false;
 				app->handshakeDone = true;
 				THREAD_EXIT(0);
@@ -634,9 +568,8 @@ static THREAD_ENTRY netplayHandshakeWorker(void* param) {
 			if (s == app->netplayCtx.localPlayer) {
 				app->auxCores[s] = core;
 			} else {
-				const char* path = (s == 0 && p.slotRoms[0].empty() && !p.remoteRom.empty())
-				    ? p.remoteRom.c_str()
-				    : slotPaths[s];
+				const char* path = rbgbaResolveNetplaySlotRom(
+				    mNETPLAY_ROLE_CLIENT, s, app->netplayCtx.localPlayer, p.localRom.c_str(), remoteRom, slotRoms);
 				app->auxCores[s] = createNetplayAuxCore(*app, path);
 				if (!app->auxCores[s]) {
 					snprintf(app->netplayCtx.errorMessage, sizeof(app->netplayCtx.errorMessage),
@@ -657,11 +590,8 @@ static THREAD_ENTRY netplayHandshakeWorker(void* param) {
 	if (npCfg.runAheadFrames > 0) {
 		bool raOk = true;
 		for (int s = 0; s < app->netplayCtx.numPlayers; ++s) {
-			const char* path = (s == app->netplayCtx.localPlayer)
-			    ? p.localRom.c_str()
-			    : ((!p.isHost && s == 0 && p.slotRoms[0].empty() && !p.remoteRom.empty())
-			           ? p.remoteRom.c_str()
-			           : slotPaths[s]);
+			const char* path = rbgbaResolveNetplaySlotRom(
+			    npCfg.role, s, app->netplayCtx.localPlayer, p.localRom.c_str(), remoteRom, slotRoms);
 			app->raCores[s] = createNetplayAuxCore(*app, path);
 			if (!app->raCores[s]) {
 				raOk = false;
@@ -670,7 +600,7 @@ static THREAD_ENTRY netplayHandshakeWorker(void* param) {
 		}
 		if (!raOk || !mCoreNetplayAttachRunAheadMulti(&app->netplayCtx, app->raCores, true)) {
 			for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
-				destroyAuxCore(&app->raCores[s]);
+				rbgbaDestroyAuxCore(&app->raCores[s]);
 			}
 		}
 	}
@@ -877,16 +807,16 @@ void handleCliAutoLaunch(AppRuntime& app, struct mArguments* args, struct mGraph
 		NetplayLaunchParams p;
 		p.isHost = (args->netplayHostPort > 0);
 		p.localRom = args->fname;
-		p.hostPort = args->netplayHostPort > 0 ? args->netplayHostPort : 23456;
+		p.hostPort = args->netplayHostPort > 0 ? args->netplayHostPort : RBGBA_NETPLAY_DEFAULT_PORT;
 		if (args->netplayJoin) {
-			const char* colon = strrchr(args->netplayJoin, ':');
-			if (colon && colon > args->netplayJoin) {
-				p.joinHost.assign(args->netplayJoin, (size_t) (colon - args->netplayJoin));
-				p.joinPort = atoi(colon + 1);
-			} else {
-				p.joinHost = args->netplayJoin;
-				p.joinPort = 23456;
+			char hostBuf[256] = {};
+			int port = RBGBA_NETPLAY_DEFAULT_PORT;
+			if (!rbgbaParseHostPort(args->netplayJoin, hostBuf, sizeof(hostBuf), &port, RBGBA_NETPLAY_DEFAULT_PORT)) {
+				setErrorBanner(app, std::string("Invalid netplay host/port: ") + args->netplayJoin);
+				return;
 			}
+			p.joinHost = hostBuf;
+			p.joinPort = port;
 		}
 		p.numPlayers = args->netplayPlayers > 0 ? std::max(2, std::min(mCORE_NETPLAY_MAX_PLAYERS, args->netplayPlayers)) : 2;
 		p.requestedSlot = args->netplaySlot >= 1 ? args->netplaySlot : 0;
@@ -904,18 +834,15 @@ void handleCliAutoLaunch(AppRuntime& app, struct mArguments* args, struct mGraph
 			p.remoteRom = args->remoteRom;
 		}
 		if (args->slotRoms) {
-			std::string s(args->slotRoms);
-			size_t start = 0;
-			for (int idx = 0; idx < mCORE_NETPLAY_MAX_PLAYERS && start <= s.size(); ++idx) {
-				size_t comma = s.find(',', start);
-				if (comma == std::string::npos) {
-					p.slotRoms[idx] = s.substr(start);
-					break;
-				} else {
-					p.slotRoms[idx] = s.substr(start, comma - start);
-					start = comma + 1;
+			char* slotBuf = nullptr;
+			const char* parsedSlots[mCORE_NETPLAY_MAX_PLAYERS] = {};
+			rbgbaParseSlotRoms(args->slotRoms, &slotBuf, parsedSlots);
+			for (int idx = 0; idx < mCORE_NETPLAY_MAX_PLAYERS; ++idx) {
+				if (parsedSlots[idx]) {
+					p.slotRoms[idx] = parsedSlots[idx];
 				}
 			}
+			free(slotBuf);
 		}
 		startNetplay(app, p);
 	} else {
