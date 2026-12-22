@@ -56,6 +56,9 @@ struct mCoreRunAheadContext {
 #endif
 };
 
+void mCoreSetSuppression(struct mCore* core, bool suppressVideo, bool suppressFramePost, bool suppressAudio);
+void mCoreFlushVideoLogger(struct mCore* core);
+
 bool mCoreRunAheadContextInit(struct mCoreRunAheadContext* ctx, struct mCore* primary, struct mCore* secondary, int frames, bool onThread);
 void mCoreRunAheadContextDeinit(struct mCoreRunAheadContext* ctx);
 

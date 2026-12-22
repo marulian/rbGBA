@@ -19,7 +19,7 @@
 #include <mgba/internal/gb/gb.h>
 #endif
 
-static void _setCoreSuppression(struct mCore* core, bool suppressVideo, bool suppressFramePost, bool suppressAudio) {
+void mCoreSetSuppression(struct mCore* core, bool suppressVideo, bool suppressFramePost, bool suppressAudio) {
 	if (!core) {
 		return;
 	}
@@ -47,7 +47,7 @@ static void _setCoreSuppression(struct mCore* core, bool suppressVideo, bool sup
 	}
 }
 
-static void _flushVideoLogger(struct mCore* core) {
+void mCoreFlushVideoLogger(struct mCore* core) {
 	if (core && core->videoLogger && core->videoLogger->wait) {
 		core->videoLogger->wait(core->videoLogger);
 	}
@@ -151,10 +151,10 @@ static void _syncSavedata(struct mCoreRunAheadContext* ctx) {
 
 static void _runSecondaryStep(struct mCoreRunAheadContext* ctx, uint32_t keys, bool skipVideo) {
 	ctx->secondary->setKeys(ctx->secondary, keys);
-	_setCoreSuppression(ctx->secondary, skipVideo, true, true);
+	mCoreSetSuppression(ctx->secondary, skipVideo, true, true);
 	ctx->secondary->runFrame(ctx->secondary);
 	if (!skipVideo) {
-		_flushVideoLogger(ctx->secondary);
+		mCoreFlushVideoLogger(ctx->secondary);
 	}
 }
 
@@ -221,7 +221,7 @@ bool mCoreRunAheadContextInit(struct mCoreRunAheadContext* ctx, struct mCore* pr
 	ctx->sramDirty = true;
 
 	secondary->setSync(secondary, NULL);
-	_setCoreSuppression(secondary, false, true, true);
+	mCoreSetSuppression(secondary, false, true, true);
 
 #ifndef DISABLE_THREADING
 	ctx->onThread = onThread;
@@ -267,9 +267,9 @@ void mCoreRunAheadContextDeinit(struct mCoreRunAheadContext* ctx) {
 		ctx->onThread = false;
 	}
 #endif
-	_setCoreSuppression(ctx->primary, false, false, false);
+	mCoreSetSuppression(ctx->primary, false, false, false);
 	if (ctx->secondary) {
-		_setCoreSuppression(ctx->secondary, false, false, false);
+		mCoreSetSuppression(ctx->secondary, false, false, false);
 	}
 	if (ctx->stateBuffer) {
 		mappedMemoryFree(ctx->stateBuffer, ctx->stateSize);
@@ -287,7 +287,7 @@ void mCoreRunAheadMarkDirty(struct mCoreRunAheadContext* ctx, bool sramDirty) {
 	if (!ctx || !ctx->active) {
 		return;
 	}
-	_setCoreSuppression(ctx->primary, false, false, false);
+	mCoreSetSuppression(ctx->primary, false, false, false);
 	ctx->dirty = true;
 	if (sramDirty) {
 		ctx->sramDirty = true;
@@ -300,7 +300,7 @@ void mCoreRunAheadReset(struct mCoreRunAheadContext* ctx) {
 	}
 	ctx->secondary->reset(ctx->secondary);
 	ctx->secondary->setSync(ctx->secondary, NULL);
-	_setCoreSuppression(ctx->secondary, false, true, true);
+	mCoreSetSuppression(ctx->secondary, false, true, true);
 	ctx->synced = false;
 	ctx->dirty = true;
 	ctx->sramDirty = true;
@@ -332,7 +332,7 @@ void mCoreRunAheadStep(struct mCoreRunAheadContext* ctx, struct mCoreSync* sync)
 			ConditionWake(&ctx->workCond);
 			MutexUnlock(&ctx->mutex);
 
-			_setCoreSuppression(ctx->primary, true, true, false);
+			mCoreSetSuppression(ctx->primary, true, true, false);
 			ctx->primary->runFrame(ctx->primary);
 
 			MutexLock(&ctx->mutex);
@@ -343,7 +343,7 @@ void mCoreRunAheadStep(struct mCoreRunAheadContext* ctx, struct mCoreSync* sync)
 		} else
 #endif
 		{
-			_setCoreSuppression(ctx->primary, true, true, false);
+			mCoreSetSuppression(ctx->primary, true, true, false);
 			ctx->primary->runFrame(ctx->primary);
 			_runSecondaryStep(ctx, keys, false);
 		}
@@ -357,7 +357,7 @@ void mCoreRunAheadStep(struct mCoreRunAheadContext* ctx, struct mCoreSync* sync)
 
 	// Resync path: advance primary by 1 canonical frame (audio enabled, video skipped),
 	// snapshot primary state + savedata into secondary, and step secondary K frames ahead.
-	_setCoreSuppression(ctx->primary, true, true, false);
+	mCoreSetSuppression(ctx->primary, true, true, false);
 	ctx->primary->runFrame(ctx->primary);
 	_checkPrimarySramDirty(ctx);
 
@@ -370,10 +370,10 @@ void mCoreRunAheadStep(struct mCoreRunAheadContext* ctx, struct mCoreSync* sync)
 			int i;
 			for (i = 0; i < ctx->frames; ++i) {
 				bool skipVideo = (i + 1 < ctx->frames);
-				_setCoreSuppression(ctx->secondary, skipVideo, true, true);
+				mCoreSetSuppression(ctx->secondary, skipVideo, true, true);
 				ctx->secondary->runFrame(ctx->secondary);
 				if (!skipVideo) {
-					_flushVideoLogger(ctx->secondary);
+					mCoreFlushVideoLogger(ctx->secondary);
 				}
 			}
 			ctx->synced = true;

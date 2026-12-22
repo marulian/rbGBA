@@ -33,6 +33,19 @@
 	"  -f, --fullscreen                Start full-screen\n" \
 	"  --scale X                       Scale viewport by X times"
 
+enum mLongOptCode {
+	OPT_VERSION = 256,
+	OPT_RUN_AHEAD,
+	OPT_NETPLAY_HOST,
+	OPT_NETPLAY_JOIN,
+	OPT_NETPLAY_DELAY,
+	OPT_NETPLAY_MAX_ROLLBACK,
+	OPT_NETPLAY_PLAYERS,
+	OPT_NETPLAY_SLOT,
+	OPT_REMOTE_ROM,
+	OPT_SLOT_ROMS,
+};
+
 static const struct option _options[] = {
 	{ "bios",      required_argument, 0, 'b' },
 	{ "cheats",    required_argument, 0, 'c' },
@@ -46,18 +59,18 @@ static const struct option _options[] = {
 #endif
 	{ "help",      no_argument, 0, 'h' },
 	{ "log-level", required_argument, 0, 'l' },
-	{ "netplay-host", required_argument, 0, '\0' },
-	{ "netplay-join", required_argument, 0, '\0' },
-	{ "netplay-delay", required_argument, 0, '\0' },
-	{ "netplay-max-rollback", required_argument, 0, '\0' },
-	{ "netplay-players", required_argument, 0, '\0' },
-	{ "netplay-slot", required_argument, 0, '\0' },
-	{ "remote-rom", required_argument, 0, '\0' },
-	{ "slot-roms", required_argument, 0, '\0' },
-	{ "run-ahead", required_argument, 0, '\0' },
+	{ "netplay-host", required_argument, 0, OPT_NETPLAY_HOST },
+	{ "netplay-join", required_argument, 0, OPT_NETPLAY_JOIN },
+	{ "netplay-delay", required_argument, 0, OPT_NETPLAY_DELAY },
+	{ "netplay-max-rollback", required_argument, 0, OPT_NETPLAY_MAX_ROLLBACK },
+	{ "netplay-players", required_argument, 0, OPT_NETPLAY_PLAYERS },
+	{ "netplay-slot", required_argument, 0, OPT_NETPLAY_SLOT },
+	{ "remote-rom", required_argument, 0, OPT_REMOTE_ROM },
+	{ "slot-roms", required_argument, 0, OPT_SLOT_ROMS },
+	{ "run-ahead", required_argument, 0, OPT_RUN_AHEAD },
 	{ "savestate", required_argument, 0, 't' },
 	{ "patch",     required_argument, 0, 'p' },
-	{ "version",   no_argument, 0, '\0' },
+	{ "version",   no_argument, 0, OPT_VERSION },
 	{ 0, 0, 0, 0 }
 };
 
@@ -132,45 +145,53 @@ bool mArgumentsParse(struct mArguments* args, int argc, char* const* argv, struc
 			}
 		}
 	}
-	bool ok = false;
 	int index = 0;
 	while ((ch = getopt_long(argc, argv, options, longOptions, &index)) != -1) {
 		const struct option* opt = &longOptions[index];
+		bool ok = false;
 		switch (ch) {
 		case '\0':
-			if (strcmp(opt->name, "version") == 0) {
-				args->showVersion = true;
-			} else if (strcmp(opt->name, "run-ahead") == 0) {
-				args->runAheadFrames = atoi(optarg);
-			} else if (strcmp(opt->name, "netplay-host") == 0) {
-				args->netplayHostPort = atoi(optarg);
-			} else if (strcmp(opt->name, "netplay-join") == 0) {
-				free(args->netplayJoin);
-				args->netplayJoin = strdup(optarg);
-			} else if (strcmp(opt->name, "remote-rom") == 0) {
-				free(args->remoteRom);
-				args->remoteRom = strdup(optarg);
-			} else if (strcmp(opt->name, "netplay-delay") == 0) {
-				args->netplayDelay = atoi(optarg);
-			} else if (strcmp(opt->name, "netplay-max-rollback") == 0) {
-				args->netplayMaxRollback = atoi(optarg);
-			} else if (strcmp(opt->name, "netplay-players") == 0) {
-				args->netplayPlayers = atoi(optarg);
-			} else if (strcmp(opt->name, "netplay-slot") == 0) {
-				args->netplaySlot = atoi(optarg);
-			} else if (strcmp(opt->name, "slot-roms") == 0) {
-				free(args->slotRoms);
-				args->slotRoms = strdup(optarg);
-			} else {
-				for (i = 0; i < nSubparsers; ++i) {
-					if (subparsers[i].parseLong) {
-						ok = subparsers[i].parseLong(&subparsers[i], opt->name, optarg) || ok;
-					}
-				}
-				if (!ok) {
-					return false;
+			for (i = 0; i < nSubparsers; ++i) {
+				if (subparsers[i].parseLong) {
+					ok = subparsers[i].parseLong(&subparsers[i], opt->name, optarg) || ok;
 				}
 			}
+			if (!ok) {
+				return false;
+			}
+			break;
+		case OPT_VERSION:
+			args->showVersion = true;
+			break;
+		case OPT_RUN_AHEAD:
+			args->runAheadFrames = atoi(optarg);
+			break;
+		case OPT_NETPLAY_HOST:
+			args->netplayHostPort = atoi(optarg);
+			break;
+		case OPT_NETPLAY_JOIN:
+			free(args->netplayJoin);
+			args->netplayJoin = strdup(optarg);
+			break;
+		case OPT_REMOTE_ROM:
+			free(args->remoteRom);
+			args->remoteRom = strdup(optarg);
+			break;
+		case OPT_NETPLAY_DELAY:
+			args->netplayDelay = atoi(optarg);
+			break;
+		case OPT_NETPLAY_MAX_ROLLBACK:
+			args->netplayMaxRollback = atoi(optarg);
+			break;
+		case OPT_NETPLAY_PLAYERS:
+			args->netplayPlayers = atoi(optarg);
+			break;
+		case OPT_NETPLAY_SLOT:
+			args->netplaySlot = atoi(optarg);
+			break;
+		case OPT_SLOT_ROMS:
+			free(args->slotRoms);
+			args->slotRoms = strdup(optarg);
 			break;
 		case 'b':
 			args->bios = strdup(optarg);
@@ -442,6 +463,7 @@ void usage(const char* arg0, const char* prologue, const char* epilogue, const s
 	     "  --slot-roms R0,R1[,R2,R3]  Comma-separated ROM list per slot for 2-4P mixed ROMs\n"
 	     "  --netplay-delay N          Netplay input delay frames (default 1)\n"
 	     "  --netplay-max-rollback N   Max rollback frames (default 6, max 12)\n"
+	     "  --data-dir DIR             Store config and saves in DIR (or set RBGBA_DATA_DIR)\n"
 	     "  --version                  Print version and exit"
 	);
 	int i;

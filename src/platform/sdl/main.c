@@ -4,6 +4,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include "main.h"
+#include "rbgba-core-helpers.h"
 
 #ifdef ENABLE_RBGBA_UI
 #include "rbgba-ui.h"
@@ -19,17 +20,14 @@
 #endif
 #endif
 
-#include <mgba/core/cheats.h>
 #include <mgba/core/core.h>
 #include <mgba/core/config.h>
 #include <mgba/core/input.h>
 #include <mgba/core/netplay.h>
-#include <mgba/core/serialize.h>
 #include <mgba/core/thread.h>
 #include <mgba/internal/gba/input.h>
 
 #include <mgba/feature/commandline.h>
-#include <mgba-util/vfs.h>
 
 #include <SDL.h>
 
@@ -39,19 +37,13 @@
 #include <sys/stat.h>
 #endif
 
-#define PORT "sdl"
+#define PORT RBGBA_DEFAULT_PORT
 
 static void mSDLDeinit(struct mSDLRenderer* renderer);
 
 static int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args);
 
 static struct mStandardLogger _logger;
-
-static struct VFile* _state = NULL;
-
-static void _loadState(struct mCoreThread* thread) {
-	mCoreLoadStateNamed(thread->core, _state, SAVESTATE_RTC);
-}
 
 int main(int argc, char** argv) {
 	// Support --data-dir <path> (or RBGBA_DATA_DIR) so handhelds/portable installs
@@ -97,17 +89,8 @@ int main(int argc, char** argv) {
 #endif
 	struct mSDLRenderer renderer = {0};
 
-	struct mCoreOptions opts = {
-		.useBios = true,
-		.rewindEnable = true,
-		.rewindBufferCapacity = 600,
-		.rewindBufferInterval = 1,
-		.audioBuffers = 1024,
-		.videoSync = false,
-		.audioSync = true,
-		.volume = 0x100,
-		.logLevel = mLOG_WARN | mLOG_ERROR | mLOG_FATAL,
-	};
+	struct mCoreOptions opts;
+	rbgbaInitBaseCoreOptions(&opts);
 
 	struct mArguments args;
 	struct mGraphicsOpts graphicsOpts;
@@ -210,18 +193,8 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		renderer.netplayRunAheadFrames = renderer.core->opts.runAheadFrames;
-		renderer.core->opts.rewindEnable = false;
-		renderer.core->opts.runAheadFrames = 0;
-		renderer.core->opts.frameskip = 0;
-		mCoreConfigSetOverrideIntValue(&renderer.core->config, "rewindEnable", 0);
-		mCoreConfigSetOverrideIntValue(&renderer.core->config, "runAheadFrames", 0);
-		mCoreConfigSetOverrideIntValue(&renderer.core->config, "threadedVideo", 0);
-		mCoreConfigSetOverrideIntValue(&renderer.core->config, "cheatAutosave", 0);
-		mCoreConfigSetOverrideIntValue(&renderer.core->config, "gba.forceGbp", 0);
-		mCoreConfigSetOverrideIntValue(&renderer.core->config, "allowOpposingDirections", 0);
-		mCoreConfigSetOverrideIntValue(&renderer.core->config, "vbaBugCompat", 1);
-		mCoreConfigSetOverrideIntValue(&renderer.core->config, "frameskip", 0);
-		mCoreConfigSetOverrideValue(&renderer.core->config, "idleOptimization", "ignore");
+		rbgbaApplyNetplayDeterministicOverrides(&renderer.core->config);
+		mCoreLoadForeignConfig(renderer.core, &renderer.core->config);
 		renderer.useNetplay = true;
 	}
 
@@ -307,45 +280,6 @@ int wmain(int argc, wchar_t** argv) {
 }
 #endif
 
-static struct mCore* _createNetplayAuxCore(struct mSDLRenderer* renderer, const char* romPath) {
-	struct mCore* core = mCoreFind(romPath);
-	if (!core) {
-		return NULL;
-	}
-	if (core->platform(core) != mPLATFORM_GBA || !core->init(core)) {
-		free(core);
-		return NULL;
-	}
-	mCoreInitConfig(core, PORT);
-	mCoreLoadForeignConfig(core, &renderer->core->config);
-	mCoreConfigSetOverrideIntValue(&core->config, "threadedVideo", 0);
-	mCoreConfigSetOverrideIntValue(&core->config, "cheatAutosave", 0);
-	mCoreConfigSetOverrideIntValue(&core->config, "gba.forceGbp", 0);
-	mCoreConfigSetOverrideIntValue(&core->config, "allowOpposingDirections", 0);
-	mCoreConfigSetOverrideIntValue(&core->config, "vbaBugCompat", 1);
-	mCoreConfigSetOverrideIntValue(&core->config, "frameskip", 0);
-	mCoreConfigSetOverrideValue(&core->config, "idleOptimization", "ignore");
-	mCoreLoadConfig(core);
-	if (!mCoreLoadFile(core, romPath)) {
-		mCoreConfigDeinit(&core->config);
-		core->deinit(core);
-		return NULL;
-	}
-	core->setVideoBuffer(core, renderer->outputBuffer, renderer->outputBufferStride);
-	core->reset(core);
-	return core;
-}
-
-static void _destroyNetplayAuxCore(struct mCore** corePtr) {
-	if (corePtr && *corePtr) {
-		struct mCore* core = *corePtr;
-		core->unloadROM(core);
-		mCoreConfigDeinit(&core->config);
-		core->deinit(core);
-		*corePtr = NULL;
-	}
-}
-
 int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 	struct mCoreThread thread = {
 		.core = renderer->core
@@ -416,17 +350,11 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 			npCfg.hostPort = args->netplayHostPort;
 		} else {
 			npCfg.role = mNETPLAY_ROLE_CLIENT;
-			const char* colon = strrchr(args->netplayJoin, ':');
-			if (colon && colon > args->netplayJoin) {
-				size_t hostLen = (size_t) (colon - args->netplayJoin);
-				if (hostLen >= sizeof(npCfg.joinHost)) {
-					hostLen = sizeof(npCfg.joinHost) - 1;
-				}
-				memcpy(npCfg.joinHost, args->netplayJoin, hostLen);
-				npCfg.joinHost[hostLen] = '\0';
-				npCfg.joinPort = atoi(colon + 1);
-			} else {
-				snprintf(npCfg.joinHost, sizeof(npCfg.joinHost), "%s", args->netplayJoin);
+			if (!rbgbaParseHostPort(args->netplayJoin, npCfg.joinHost, sizeof(npCfg.joinHost),
+			                        &npCfg.joinPort, RBGBA_NETPLAY_DEFAULT_PORT)) {
+				printf("Invalid netplay host/port: '%s'\n", args->netplayJoin ? args->netplayJoin : "");
+				renderer->core->unloadROM(renderer->core);
+				return 1;
 			}
 		}
 		if (args->netplayDelay >= 0) {
@@ -441,37 +369,12 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 		if (args->netplaySlot >= 1) {
 			npCfg.requestedSlot = args->netplaySlot;
 		}
-		if (npCfg.role == mNETPLAY_ROLE_HOST && npCfg.numPlayers > 2) {
-			npCfg.timeoutMs = 60000;
+		if (npCfg.role == mNETPLAY_ROLE_HOST) {
+			npCfg.timeoutMs = rbgbaNetplayHostTimeoutMs(npCfg.numPlayers);
 		}
 		npCfg.runAheadFrames = renderer->netplayRunAheadFrames;
 
-		if (args->slotRoms) {
-			slotRomBuf = strdup(args->slotRoms);
-			if (slotRomBuf) {
-				char* tok = slotRomBuf;
-				for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS && tok && *tok; ++s) {
-					char* comma = strchr(tok, ',');
-					if (comma) {
-						*comma = '\0';
-						slotRomPaths[s] = tok;
-						tok = comma + 1;
-					} else {
-						slotRomPaths[s] = tok;
-						tok = NULL;
-					}
-				}
-			}
-		}
-		for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
-			if (!slotRomPaths[s]) {
-				if (s == 1 && args->remoteRom) {
-					slotRomPaths[s] = args->remoteRom;
-				} else {
-					slotRomPaths[s] = args->fname;
-				}
-			}
-		}
+		rbgbaParseSlotRoms(args->slotRoms, &slotRomBuf, slotRomPaths);
 
 		if (!mCoreNetplayInit(&netplayCtx, &npCfg)) {
 			printf("Netplay init failed: %s\n", netplayCtx.errorMessage);
@@ -485,11 +388,15 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 		if (npCfg.role == mNETPLAY_ROLE_HOST) {
 			auxCores[0] = renderer->core;
 			for (int s = 1; s < netplayCtx.config.numPlayers; ++s) {
-				auxCores[s] = _createNetplayAuxCore(renderer, slotRomPaths[s]);
+				const char* path = rbgbaResolveNetplaySlotRom(
+				    npCfg.role, s, 0, args->fname, args->remoteRom, slotRomPaths);
+				auxCores[s] = rbgbaCreateNetplayAuxCore(
+				    &renderer->core->config, path, PORT,
+				    renderer->outputBuffer, renderer->outputBufferStride);
 				if (!auxCores[s]) {
-					printf("Could not load slot %d ROM '%s' for netplay.\n", s, slotRomPaths[s]);
+					printf("Could not load slot %d ROM '%s' for netplay.\n", s, path);
 					for (int k = 1; k < s; ++k) {
-						_destroyNetplayAuxCore(&auxCores[k]);
+						rbgbaDestroyAuxCore(&auxCores[k]);
 					}
 					mCoreNetplayDeinit(&netplayCtx);
 					free(slotRomBuf);
@@ -504,7 +411,7 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 				printf("Netplay handshake failed: %s\n", netplayCtx.errorMessage);
 				mCoreNetplayDeinit(&netplayCtx);
 				for (int s = 1; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
-					_destroyNetplayAuxCore(&auxCores[s]);
+					rbgbaDestroyAuxCore(&auxCores[s]);
 				}
 				free(slotRomBuf);
 				renderer->core->unloadROM(renderer->core);
@@ -524,13 +431,16 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 				if (s == netplayCtx.localPlayer) {
 					auxCores[s] = renderer->core;
 				} else {
-					const char* path = (s == 0 && !args->slotRoms && args->remoteRom) ? args->remoteRom : slotRomPaths[s];
-					auxCores[s] = _createNetplayAuxCore(renderer, path);
+					const char* path = rbgbaResolveNetplaySlotRom(
+					    npCfg.role, s, netplayCtx.localPlayer, args->fname, args->remoteRom, slotRomPaths);
+					auxCores[s] = rbgbaCreateNetplayAuxCore(
+					    &renderer->core->config, path, PORT,
+					    renderer->outputBuffer, renderer->outputBufferStride);
 					if (!auxCores[s]) {
 						printf("Could not load slot %d ROM '%s' for netplay.\n", s, path);
 						for (int k = 0; k < netplayCtx.numPlayers; ++k) {
 							if (k != netplayCtx.localPlayer) {
-								_destroyNetplayAuxCore(&auxCores[k]);
+								rbgbaDestroyAuxCore(&auxCores[k]);
 							}
 						}
 						mCoreNetplayDeinit(&netplayCtx);
@@ -547,7 +457,7 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 				mCoreNetplayDeinit(&netplayCtx);
 				for (int s = 0; s < netplayCtx.numPlayers; ++s) {
 					if (s != netplayCtx.localPlayer) {
-						_destroyNetplayAuxCore(&auxCores[s]);
+						rbgbaDestroyAuxCore(&auxCores[s]);
 					}
 				}
 				free(slotRomBuf);
@@ -559,9 +469,11 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 		if (npCfg.runAheadFrames > 0) {
 			bool raOk = true;
 			for (int s = 0; s < netplayCtx.numPlayers; ++s) {
-				const char* path = (s == netplayCtx.localPlayer) ? args->fname
-				    : ((npCfg.role == mNETPLAY_ROLE_CLIENT && s == 0 && !args->slotRoms && args->remoteRom) ? args->remoteRom : slotRomPaths[s]);
-				raCores[s] = _createNetplayAuxCore(renderer, path);
+				const char* path = rbgbaResolveNetplaySlotRom(
+				    npCfg.role, s, netplayCtx.localPlayer, args->fname, args->remoteRom, slotRomPaths);
+				raCores[s] = rbgbaCreateNetplayAuxCore(
+				    &renderer->core->config, path, PORT,
+				    renderer->outputBuffer, renderer->outputBufferStride);
 				if (!raCores[s]) {
 					raOk = false;
 					break;
@@ -571,52 +483,17 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 				printf("Warning: Shadow %d-core netplay run-ahead setup failed; falling back to single-group run-ahead.\n",
 				       netplayCtx.numPlayers * 2);
 				for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
-					_destroyNetplayAuxCore(&raCores[s]);
+					rbgbaDestroyAuxCore(&raCores[s]);
 				}
 			}
 		}
 		netplayConnected = true;
 		thread.netplay = &netplayCtx;
 	} else if (allowRunAhead) {
-		const char* threadedVideoVal = mCoreConfigGetValue(&renderer->core->config, "threadedVideo");
-		const char* flushScanlineVal = mCoreConfigGetValue(&renderer->core->config, "threadedVideo.flushScanline");
-		char* savedThreadedVideo = threadedVideoVal ? strdup(threadedVideoVal) : NULL;
-		char* savedFlushScanline = flushScanlineVal ? strdup(flushScanlineVal) : NULL;
-
-		mCoreConfigSetOverrideIntValue(&renderer->core->config, "threadedVideo", 0);
-
-		secondary = mCoreCreate(renderer->core->platform(renderer->core));
-		if (secondary && secondary->init(secondary)) {
-			mCoreInitConfig(secondary, PORT);
-			mCoreLoadForeignConfig(secondary, &renderer->core->config);
-			if (savedThreadedVideo) {
-				mCoreConfigSetOverrideValue(&secondary->config, "threadedVideo", savedThreadedVideo);
-			}
-			if (savedFlushScanline) {
-				mCoreConfigSetOverrideValue(&secondary->config, "threadedVideo.flushScanline", savedFlushScanline);
-			}
-			mCoreConfigSetOverrideIntValue(&secondary->config, "cheatAutosave", 0);
-
-			if (mCoreLoadFile(secondary, args->fname)) {
-				mArgumentsApplyFileLoads(args, secondary);
-				struct mCheatDevice* secCheats = secondary->cheatDevice(secondary);
-				if (secCheats) {
-					secCheats->autosave = false;
-				}
-				secondary->setVideoBuffer(secondary, renderer->outputBuffer, renderer->outputBufferStride);
-				secondary->reset(secondary);
-				thread.runAheadSecondary = secondary;
-			} else {
-				mCoreConfigDeinit(&secondary->config);
-				secondary->deinit(secondary);
-				secondary = NULL;
-			}
-		} else if (secondary) {
-			free(secondary);
-			secondary = NULL;
-		}
-		free(savedThreadedVideo);
-		free(savedFlushScanline);
+		secondary = rbgbaCreateRunAheadSecondaryCore(
+		    renderer->core, args->fname, args, PORT,
+		    renderer->outputBuffer, renderer->outputBufferStride);
+		thread.runAheadSecondary = secondary;
 	}
 
 	bool didFail = !mCoreThreadStart(&thread);
@@ -635,14 +512,7 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 #endif
 		if (mSDLInitAudio(&renderer->audio, &thread)) {
 			if (args->savestate && !renderer->useNetplay) {
-				struct VFile* state = VFileOpen(args->savestate, O_RDONLY);
-				if (state) {
-					_state = state;
-					mCoreThreadRunFunction(&thread, _loadState);
-					mCoreThreadRunAheadMarkDirty(&thread);
-					_state = NULL;
-					state->close(state);
-				}
+				rbgbaLoadSavestateFile(&thread, args->savestate);
 			}
 			renderer->runloop(renderer, &thread);
 			mSDLPauseAudio(&renderer->audio);
@@ -671,44 +541,19 @@ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
 			if (netplayCtx.disconnected && netplayCtx.errorMessage[0]) {
 				printf("Netplay disconnected: %s\n", netplayCtx.errorMessage);
 			}
-			if (netplayCtx.raInitialized) {
-				printf("Netplay stats: players=%d slot=%d frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu raFast=%llu raResync=%llu\n",
-				       netplayCtx.numPlayers,
-				       netplayCtx.localPlayer,
-				       netplayCtx.multi.frame,
-				       (unsigned long long) netplayCtx.rollbackCount,
-				       (unsigned long long) netplayCtx.rollbackFramesTotal,
-				       (unsigned long long) netplayCtx.desyncCount,
-				       (unsigned long long) netplayCtx.stallsCount,
-				       (unsigned long long) netplayCtx.raFastPathCount,
-				       (unsigned long long) netplayCtx.raResyncCount);
-			} else {
-				printf("Netplay stats: players=%d slot=%d frames=%u rollbacks=%llu (%llu frames) desyncs=%llu stalls=%llu\n",
-				       netplayCtx.numPlayers,
-				       netplayCtx.localPlayer,
-				       netplayCtx.multi.frame,
-				       (unsigned long long) netplayCtx.rollbackCount,
-				       (unsigned long long) netplayCtx.rollbackFramesTotal,
-				       (unsigned long long) netplayCtx.desyncCount,
-				       (unsigned long long) netplayCtx.stallsCount);
-			}
+			rbgbaLogNetplayStats(&netplayCtx, renderer->audio.underruns);
 		}
 		mCoreNetplayDeinit(&netplayCtx);
 	}
 	for (int s = 0; s < mCORE_NETPLAY_MAX_PLAYERS; ++s) {
-		_destroyNetplayAuxCore(&raCores[s]);
+		rbgbaDestroyAuxCore(&raCores[s]);
 		if (auxCores[s] && auxCores[s] != renderer->core) {
-			_destroyNetplayAuxCore(&auxCores[s]);
+			rbgbaDestroyAuxCore(&auxCores[s]);
 		}
 		auxCores[s] = NULL;
 	}
 	free(slotRomBuf);
-	if (secondary) {
-		secondary->unloadROM(secondary);
-		mCoreConfigDeinit(&secondary->config);
-		secondary->deinit(secondary);
-		secondary = NULL;
-	}
+	rbgbaDestroyAuxCore(&secondary);
 	renderer->core->unloadROM(renderer->core);
 
 #ifdef ENABLE_SCRIPTING

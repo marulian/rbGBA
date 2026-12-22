@@ -44,6 +44,13 @@ static bool isAnyKeyInListBound(const InputConfig& cfg, SDL_Keycode a, SDL_Keyco
 	return isKeyBoundToGba(cfg, a) || isKeyBoundToGba(cfg, b);
 }
 
+static bool shouldSuppressNonModifierKeys(const InputConfig& cfg, uint16_t modState) {
+	const bool suppressForAlt = ((modState & KMOD_ALT) != 0) && !isAnyKeyInListBound(cfg, SDLK_LALT, SDLK_RALT);
+	const bool suppressForCtrl = ((modState & KMOD_CTRL) != 0) && !isAnyKeyInListBound(cfg, SDLK_LCTRL, SDLK_RCTRL);
+	const bool suppressForGui = ((modState & KMOD_GUI) != 0) && !isAnyKeyInListBound(cfg, SDLK_LGUI, SDLK_RGUI);
+	return suppressForAlt || suppressForCtrl || suppressForGui;
+}
+
 static int clampDeadzone(int dz) {
 	return std::max(kMinDeadzone, std::min(kMaxDeadzone, dz));
 }
@@ -108,19 +115,35 @@ static std::vector<std::string> splitColon(const std::string& s, size_t maxParts
 	return parts;
 }
 
-static const char* formatControllerButtonAscii(SDL_GameController* controller, SDL_GameControllerButton btn) {
+enum ControllerFamily {
+	CTRL_FAMILY_DEFAULT = 0,
+	CTRL_FAMILY_PLAYSTATION,
+	CTRL_FAMILY_NINTENDO
+};
+
+static ControllerFamily getControllerFamily(SDL_GameController* controller) {
 #if SDL_VERSION_ATLEAST(2, 0, 12)
 	SDL_GameControllerType type = controller ? SDL_GameControllerGetType(controller) : SDL_CONTROLLER_TYPE_UNKNOWN;
-	bool isPS = (type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4
+	if (type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4
 #if SDL_VERSION_ATLEAST(2, 0, 14)
-	             || type == SDL_CONTROLLER_TYPE_PS5
+	    || type == SDL_CONTROLLER_TYPE_PS5
 #endif
-	);
-	bool isNintendo = (type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO);
+	) {
+		return CTRL_FAMILY_PLAYSTATION;
+	}
+	if (type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO) {
+		return CTRL_FAMILY_NINTENDO;
+	}
 #else
-	bool isPS = false;
-	bool isNintendo = false;
+	(void) controller;
 #endif
+	return CTRL_FAMILY_DEFAULT;
+}
+
+static const char* formatControllerButtonAscii(SDL_GameController* controller, SDL_GameControllerButton btn) {
+	const ControllerFamily family = getControllerFamily(controller);
+	const bool isPS = (family == CTRL_FAMILY_PLAYSTATION);
+	const bool isNintendo = (family == CTRL_FAMILY_NINTENDO);
 
 	switch (btn) {
 	case SDL_CONTROLLER_BUTTON_A:
@@ -183,18 +206,9 @@ static const char* formatControllerButtonAscii(SDL_GameController* controller, S
 }
 
 static const char* formatControllerAxisAscii(SDL_GameController* controller, SDL_GameControllerAxis axis, int sign) {
-#if SDL_VERSION_ATLEAST(2, 0, 12)
-	SDL_GameControllerType type = controller ? SDL_GameControllerGetType(controller) : SDL_CONTROLLER_TYPE_UNKNOWN;
-	bool isPS = (type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4
-#if SDL_VERSION_ATLEAST(2, 0, 14)
-	             || type == SDL_CONTROLLER_TYPE_PS5
-#endif
-	);
-	bool isNintendo = (type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO);
-#else
-	bool isPS = false;
-	bool isNintendo = false;
-#endif
+	const ControllerFamily family = getControllerFamily(controller);
+	const bool isPS = (family == CTRL_FAMILY_PLAYSTATION);
+	const bool isNintendo = (family == CTRL_FAMILY_NINTENDO);
 
 	switch (axis) {
 	case SDL_CONTROLLER_AXIS_LEFTX:
@@ -218,11 +232,30 @@ static const char* formatControllerAxisAscii(SDL_GameController* controller, SDL
 	}
 }
 
-static bool deviceMatchesSelection(const InputConfig& cfg, const ConnectedDeviceInfo& dev) {
+static void formatJoystickGuidBuf(SDL_Joystick* joystick, char* outBuf, size_t outSize) {
+	if (!outBuf || outSize == 0) {
+		return;
+	}
+	outBuf[0] = '\0';
+	if (!joystick) {
+		return;
+	}
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+	SDL_GUIDToString(SDL_JoystickGetGUID(joystick), outBuf, (int) outSize);
+#else
+	SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(joystick), outBuf, (int) outSize);
+#endif
+}
+
+static bool matchesSelectedDevice(const InputConfig& cfg, const char* guid, int ordinal) {
 	if (cfg.selectedDeviceGuid.empty()) {
 		return true;
 	}
-	return dev.guid == cfg.selectedDeviceGuid && dev.guidOrdinal == cfg.selectedDeviceOrdinal;
+	return cfg.selectedDeviceGuid == guid && cfg.selectedDeviceOrdinal == ordinal;
+}
+
+static bool deviceMatchesSelection(const InputConfig& cfg, const ConnectedDeviceInfo& dev) {
+	return matchesSelectedDevice(cfg, dev.guid.c_str(), dev.guidOrdinal);
 }
 
 static const ConnectedDeviceInfo* findDeviceByInstanceId(const std::vector<ConnectedDeviceInfo>& devices, SDL_JoystickID id) {
@@ -255,6 +288,38 @@ static AxisBaseline* findBaseline(std::vector<AxisBaseline>& baselines, SDL_Joys
 		}
 	}
 	return nullptr;
+}
+
+static bool matchesCaptureDevice(const InputConfig& cfg,
+                                 const std::vector<ConnectedDeviceInfo>& devices,
+                                 SDL_JoystickID which,
+                                 const ConnectedDeviceInfo** outDev) {
+	const ConnectedDeviceInfo* dev = findDeviceByInstanceId(devices, which);
+	if (outDev) {
+		*outDev = dev;
+	}
+	if (!cfg.selectedDeviceGuid.empty() && (!dev || !deviceMatchesSelection(cfg, *dev))) {
+		return false;
+	}
+	return true;
+}
+
+static bool checkAxisCaptureThreshold(InputCaptureState& cap,
+                                      SDL_JoystickID which,
+                                      bool isController,
+                                      int axis,
+                                      int16_t value,
+                                      int deadzone) {
+	AxisBaseline* base = findBaseline(cap.baselines, which, isController, axis);
+	if (!base) {
+		recordBaseline(cap.baselines, which, isController, axis, value);
+		return false;
+	}
+	if (std::abs((int) value) < deadzone / 2) {
+		base->baseline = value;
+	}
+	int delta = std::abs((int) value - (int) base->baseline);
+	return delta >= 12000;
 }
 
 } // namespace
@@ -566,15 +631,8 @@ bool isKeyBoundToGba(const InputConfig& cfg, SDL_Keycode sym) {
 }
 
 std::string getJoystickGuidString(SDL_Joystick* joystick) {
-	if (!joystick) {
-		return "";
-	}
-	char guidBuf[64] = {0};
-#if SDL_VERSION_ATLEAST(2, 24, 0)
-	SDL_GUIDToString(SDL_JoystickGetGUID(joystick), guidBuf, sizeof(guidBuf));
-#else
-	SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(joystick), guidBuf, sizeof(guidBuf));
-#endif
+	char guidBuf[64];
+	formatJoystickGuidBuf(joystick, guidBuf, sizeof(guidBuf));
 	return guidBuf;
 }
 
@@ -699,10 +757,7 @@ LiveInputEvaluation evaluateGbaInputs(const InputConfig& cfg, const InputSnapsho
 	const bool allowKeyboard = (cfg.sourceMode != INPUT_SOURCE_CONTROLLER_ONLY);
 	const bool allowController = (cfg.sourceMode != INPUT_SOURCE_KEYBOARD_ONLY);
 
-	const bool suppressForAlt = ((snap.modState & KMOD_ALT) != 0) && !isAnyKeyInListBound(cfg, SDLK_LALT, SDLK_RALT);
-	const bool suppressForCtrl = ((snap.modState & KMOD_CTRL) != 0) && !isAnyKeyInListBound(cfg, SDLK_LCTRL, SDLK_RCTRL);
-	const bool suppressForGui = ((snap.modState & KMOD_GUI) != 0) && !isAnyKeyInListBound(cfg, SDLK_LGUI, SDLK_RGUI);
-	const bool suppressNonModifierKeys = suppressForAlt || suppressForCtrl || suppressForGui;
+	const bool suppressNonModifierKeys = shouldSuppressNonModifierKeys(cfg, snap.modState);
 
 	for (int k = 0; k < GBA_KEY_MAX; ++k) {
 		for (int s = 0; s < kInputSlotCount; ++s) {
@@ -731,10 +786,8 @@ LiveInputEvaluation evaluateGbaInputs(const InputConfig& cfg, const InputSnapsho
 
 			for (size_t d = 0; d < snap.devices.size(); ++d) {
 				const ControllerSnapshot& dev = snap.devices[d];
-				if (!cfg.selectedDeviceGuid.empty()) {
-					if (dev.guid != cfg.selectedDeviceGuid || dev.guidOrdinal != cfg.selectedDeviceOrdinal) {
-						continue;
-					}
+				if (!matchesSelectedDevice(cfg, dev.guid.c_str(), dev.guidOrdinal)) {
+					continue;
 				}
 
 				bool triggered = false;
@@ -781,13 +834,8 @@ LiveInputEvaluation evaluateGbaInputs(const InputConfig& cfg, const InputSnapsho
 	if (allowController && cfg.leftStickAsDpad) {
 		for (size_t d = 0; d < snap.devices.size(); ++d) {
 			const ControllerSnapshot& dev = snap.devices[d];
-			if (!dev.isGameController) {
+			if (!dev.isGameController || !matchesSelectedDevice(cfg, dev.guid.c_str(), dev.guidOrdinal)) {
 				continue;
-			}
-			if (!cfg.selectedDeviceGuid.empty()) {
-				if (dev.guid != cfg.selectedDeviceGuid || dev.guidOrdinal != cfg.selectedDeviceOrdinal) {
-					continue;
-				}
 			}
 			if (dev.controllerAxes.size() > SDL_CONTROLLER_AXIS_LEFTY) {
 				int16_t lx = dev.controllerAxes[SDL_CONTROLLER_AXIS_LEFTX];
@@ -808,10 +856,10 @@ uint16_t evaluateGbaKeyMask(const InputConfig& cfg, const InputSnapshot& snap) {
 	return evaluateGbaInputs(cfg, snap).keyMask;
 }
 
-static void captureLiveInputSnapshot(const struct mSDLEvents* events,
-                                     bool windowHasKeyboardFocus,
-                                     InputSnapshot& snap,
-                                     std::vector<ConnectedDeviceInfo>& outInfos) {
+void captureLiveInputSnapshot(const struct mSDLEvents* events,
+                              bool windowHasKeyboardFocus,
+                              InputSnapshot& snap,
+                              std::vector<ConnectedDeviceInfo>& outInfos) {
 	snap = InputSnapshot();
 	snap.keyboardFocused = windowHasKeyboardFocus;
 	snap.keyState = SDL_GetKeyboardState(&snap.numKeys);
@@ -869,7 +917,134 @@ LiveInputEvaluation pollLiveGbaInputs(const InputConfig& cfg, const struct mSDLE
 }
 
 uint16_t pollLiveGbaKeyMask(const InputConfig& cfg, const struct mSDLEvents* events, bool windowHasKeyboardFocus) {
-	return pollLiveGbaInputs(cfg, events, windowHasKeyboardFocus).keyMask;
+	uint16_t mask = 0;
+	const int deadzone = clampDeadzone(cfg.deadzone);
+	const bool allowKeyboard = (cfg.sourceMode != INPUT_SOURCE_CONTROLLER_ONLY);
+	const bool allowController = (cfg.sourceMode != INPUT_SOURCE_KEYBOARD_ONLY);
+
+	if (allowKeyboard && windowHasKeyboardFocus) {
+		int numKeys = 0;
+		const Uint8* keyState = SDL_GetKeyboardState(&numKeys);
+		if (keyState) {
+			const bool suppressNonMod = shouldSuppressNonModifierKeys(cfg, (uint16_t) SDL_GetModState());
+			for (int k = 0; k < GBA_KEY_MAX; ++k) {
+				for (int s = 0; s < kInputSlotCount; ++s) {
+					const InputBinding& b = cfg.bindings[k][s];
+					if (b.kind != BIND_KEY) {
+						continue;
+					}
+					if (suppressNonMod && !isModifierKeycode((SDL_Keycode) b.code)) {
+						continue;
+					}
+					SDL_Scancode sc = SDL_GetScancodeFromKey((SDL_Keycode) b.code);
+					if (sc > SDL_SCANCODE_UNKNOWN && (int) sc < numKeys && keyState[sc] != 0) {
+						mask |= (uint16_t) (1u << k);
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	if (allowController && events) {
+		const size_t count = SDL_JoystickListSize(&events->joysticks);
+		const bool filterDevice = !cfg.selectedDeviceGuid.empty();
+		int matchedSelectedOrdinal = 0;
+
+		for (size_t i = 0; i < count; ++i) {
+			const struct SDL_JoystickCombo* combo = SDL_JoystickListGetConstPointer(&events->joysticks, i);
+			if (!combo || !combo->joystick) {
+				continue;
+			}
+			char guidBuf[64];
+			bool haveGuid = false;
+			if (filterDevice) {
+				formatJoystickGuidBuf(combo->joystick, guidBuf, sizeof(guidBuf));
+				haveGuid = true;
+				if (cfg.selectedDeviceGuid != guidBuf) {
+					continue;
+				}
+				int ordinal = matchedSelectedOrdinal++;
+				if (ordinal != cfg.selectedDeviceOrdinal) {
+					continue;
+				}
+			}
+
+			SDL_GameController* ctrl = combo->controller;
+			SDL_Joystick* joy = combo->joystick;
+			int numButtons = ctrl ? 0 : SDL_JoystickNumButtons(joy);
+			int numAxes = ctrl ? 0 : SDL_JoystickNumAxes(joy);
+			int numHats = ctrl ? 0 : SDL_JoystickNumHats(joy);
+
+			for (int k = 0; k < GBA_KEY_MAX; ++k) {
+				for (int s = 0; s < kInputSlotCount; ++s) {
+					const InputBinding& b = cfg.bindings[k][s];
+					if (!b.isBound() || b.kind == BIND_KEY) {
+						continue;
+					}
+					bool triggered = false;
+					if (b.kind == BIND_CONTROLLER_BUTTON && ctrl) {
+						if (b.code >= 0 && b.code < SDL_CONTROLLER_BUTTON_MAX &&
+						    SDL_GameControllerGetButton(ctrl, (SDL_GameControllerButton) b.code) != 0) {
+							triggered = true;
+						}
+					} else if (b.kind == BIND_CONTROLLER_AXIS && ctrl) {
+						if (b.code >= 0 && b.code < SDL_CONTROLLER_AXIS_MAX) {
+							int16_t val = SDL_GameControllerGetAxis(ctrl, (SDL_GameControllerAxis) b.code);
+							if ((b.sign > 0 && val > deadzone) || (b.sign < 0 && val < -deadzone)) {
+								triggered = true;
+							}
+						}
+					} else if (!ctrl) {
+						if (!b.deviceGuid.empty()) {
+							if (!haveGuid) {
+								formatJoystickGuidBuf(joy, guidBuf, sizeof(guidBuf));
+								haveGuid = true;
+							}
+							if (b.deviceGuid != guidBuf) {
+								continue;
+							}
+						}
+						if (b.kind == BIND_JOY_BUTTON) {
+							if (b.code >= 0 && b.code < numButtons && SDL_JoystickGetButton(joy, b.code) != 0) {
+								triggered = true;
+							}
+						} else if (b.kind == BIND_JOY_AXIS) {
+							if (b.code >= 0 && b.code < numAxes) {
+								int16_t val = SDL_JoystickGetAxis(joy, b.code);
+								if ((b.sign > 0 && val > deadzone) || (b.sign < 0 && val < -deadzone)) {
+									triggered = true;
+								}
+							}
+						} else if (b.kind == BIND_JOY_HAT) {
+							if (b.code >= 0 && b.code < numHats &&
+							    (SDL_JoystickGetHat(joy, b.code) & b.hatDir) != 0) {
+								triggered = true;
+							}
+						}
+					}
+					if (triggered) {
+						mask |= (uint16_t) (1u << k);
+						break;
+					}
+				}
+			}
+
+			if (ctrl && cfg.leftStickAsDpad) {
+				int16_t lx = SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_LEFTX);
+				int16_t ly = SDL_GameControllerGetAxis(ctrl, SDL_CONTROLLER_AXIS_LEFTY);
+				if (lx < -deadzone) mask |= (uint16_t) (1u << GBA_KEY_LEFT);
+				if (lx > deadzone)  mask |= (uint16_t) (1u << GBA_KEY_RIGHT);
+				if (ly < -deadzone) mask |= (uint16_t) (1u << GBA_KEY_UP);
+				if (ly > deadzone)  mask |= (uint16_t) (1u << GBA_KEY_DOWN);
+			}
+			if (filterDevice) {
+				break;
+			}
+		}
+	}
+
+	return (uint16_t) (mask & 0x3FFu);
 }
 
 std::string describeActiveRawInputs(const InputConfig& cfg,
@@ -907,12 +1082,8 @@ std::string describeActiveRawInputs(const InputConfig& cfg,
 			devPrefix = devPrefix.substr(0, 15) + "...";
 		}
 
-		bool devIgnored = (cfg.sourceMode == INPUT_SOURCE_KEYBOARD_ONLY);
-		if (!devIgnored && !cfg.selectedDeviceGuid.empty()) {
-			if (dev.guid != cfg.selectedDeviceGuid || dev.guidOrdinal != cfg.selectedDeviceOrdinal) {
-				devIgnored = true;
-			}
-		}
+		bool devIgnored = (cfg.sourceMode == INPUT_SOURCE_KEYBOARD_ONLY) ||
+		                  !matchesSelectedDevice(cfg, dev.guid.c_str(), dev.guidOrdinal);
 		const char* ignSuffix = devIgnored ? " [ignored]" : "";
 
 		if (dev.isGameController) {
@@ -1076,54 +1247,31 @@ CaptureResult processCaptureEvent(InputCaptureState& cap,
 	std::vector<ConnectedDeviceInfo> devices = listConnectedDevices(events);
 
 	if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
-		if (!cfg.selectedDeviceGuid.empty()) {
-			const ConnectedDeviceInfo* dev = findDeviceByInstanceId(devices, ev.cbutton.which);
-			if (!dev || !deviceMatchesSelection(cfg, *dev)) {
-				return CAPTURE_NONE;
-			}
+		if (!matchesCaptureDevice(cfg, devices, ev.cbutton.which, nullptr)) {
+			return CAPTURE_NONE;
 		}
-		outBinding = InputBinding();
-		outBinding.kind = BIND_CONTROLLER_BUTTON;
-		outBinding.code = (int) ev.cbutton.button;
+		outBinding = InputBinding(BIND_CONTROLLER_BUTTON, (int) ev.cbutton.button);
 		return CAPTURE_BOUND;
 	}
 
 	if (ev.type == SDL_CONTROLLERAXISMOTION) {
-		if (!cfg.selectedDeviceGuid.empty()) {
-			const ConnectedDeviceInfo* dev = findDeviceByInstanceId(devices, ev.caxis.which);
-			if (!dev || !deviceMatchesSelection(cfg, *dev)) {
-				return CAPTURE_NONE;
-			}
-		}
-		AxisBaseline* base = findBaseline(cap.baselines, ev.caxis.which, true, ev.caxis.axis);
-		if (!base) {
-			recordBaseline(cap.baselines, ev.caxis.which, true, ev.caxis.axis, ev.caxis.value);
+		if (!matchesCaptureDevice(cfg, devices, ev.caxis.which, nullptr)) {
 			return CAPTURE_NONE;
 		}
-		if (std::abs((int) ev.caxis.value) < deadzone / 2) {
-			base->baseline = ev.caxis.value;
-		}
-		int delta = std::abs((int) ev.caxis.value - (int) base->baseline);
-		if (delta < 12000) {
+		if (!checkAxisCaptureThreshold(cap, ev.caxis.which, true, ev.caxis.axis, ev.caxis.value, deadzone)) {
 			return CAPTURE_NONE;
 		}
 		bool isTrigger = (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ||
 		                  ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
 		if (isTrigger) {
 			if (ev.caxis.value > deadzone) {
-				outBinding = InputBinding();
-				outBinding.kind = BIND_CONTROLLER_AXIS;
-				outBinding.code = (int) ev.caxis.axis;
-				outBinding.sign = 1;
+				outBinding = InputBinding(BIND_CONTROLLER_AXIS, (int) ev.caxis.axis, 1);
 				return CAPTURE_BOUND;
 			}
 			return CAPTURE_NONE;
 		}
 		if (ev.caxis.value > deadzone || ev.caxis.value < -deadzone) {
-			outBinding = InputBinding();
-			outBinding.kind = BIND_CONTROLLER_AXIS;
-			outBinding.code = (int) ev.caxis.axis;
-			outBinding.sign = (ev.caxis.value > 0) ? 1 : -1;
+			outBinding = InputBinding(BIND_CONTROLLER_AXIS, (int) ev.caxis.axis, (ev.caxis.value > 0) ? 1 : -1);
 			return CAPTURE_BOUND;
 		}
 		return CAPTURE_NONE;
@@ -1131,66 +1279,40 @@ CaptureResult processCaptureEvent(InputCaptureState& cap,
 
 	// Raw joystick events: ignore if SDL also exposes this device as a GameController
 	if (ev.type == SDL_JOYBUTTONDOWN) {
-		if (SDL_GameControllerFromInstanceID(ev.jbutton.which) != nullptr) {
+		const ConnectedDeviceInfo* dev = nullptr;
+		if (SDL_GameControllerFromInstanceID(ev.jbutton.which) != nullptr ||
+		    !matchesCaptureDevice(cfg, devices, ev.jbutton.which, &dev)) {
 			return CAPTURE_NONE;
 		}
-		const ConnectedDeviceInfo* dev = findDeviceByInstanceId(devices, ev.jbutton.which);
-		if (!cfg.selectedDeviceGuid.empty() && (!dev || !deviceMatchesSelection(cfg, *dev))) {
-			return CAPTURE_NONE;
-		}
-		outBinding = InputBinding();
-		outBinding.kind = BIND_JOY_BUTTON;
-		outBinding.code = (int) ev.jbutton.button;
-		outBinding.deviceGuid = dev ? dev->guid : "";
+		outBinding = InputBinding(BIND_JOY_BUTTON, (int) ev.jbutton.button, 0, 0, dev ? dev->guid : "");
 		return CAPTURE_BOUND;
 	}
 
 	if (ev.type == SDL_JOYAXISMOTION) {
-		if (SDL_GameControllerFromInstanceID(ev.jaxis.which) != nullptr) {
+		const ConnectedDeviceInfo* dev = nullptr;
+		if (SDL_GameControllerFromInstanceID(ev.jaxis.which) != nullptr ||
+		    !matchesCaptureDevice(cfg, devices, ev.jaxis.which, &dev)) {
 			return CAPTURE_NONE;
 		}
-		const ConnectedDeviceInfo* dev = findDeviceByInstanceId(devices, ev.jaxis.which);
-		if (!cfg.selectedDeviceGuid.empty() && (!dev || !deviceMatchesSelection(cfg, *dev))) {
-			return CAPTURE_NONE;
-		}
-		AxisBaseline* base = findBaseline(cap.baselines, ev.jaxis.which, false, ev.jaxis.axis);
-		if (!base) {
-			recordBaseline(cap.baselines, ev.jaxis.which, false, ev.jaxis.axis, ev.jaxis.value);
-			return CAPTURE_NONE;
-		}
-		if (std::abs((int) ev.jaxis.value) < deadzone / 2) {
-			base->baseline = ev.jaxis.value;
-		}
-		int delta = std::abs((int) ev.jaxis.value - (int) base->baseline);
-		if (delta < 12000) {
+		if (!checkAxisCaptureThreshold(cap, ev.jaxis.which, false, ev.jaxis.axis, ev.jaxis.value, deadzone)) {
 			return CAPTURE_NONE;
 		}
 		if (ev.jaxis.value > deadzone || ev.jaxis.value < -deadzone) {
-			outBinding = InputBinding();
-			outBinding.kind = BIND_JOY_AXIS;
-			outBinding.code = (int) ev.jaxis.axis;
-			outBinding.sign = (ev.jaxis.value > 0) ? 1 : -1;
-			outBinding.deviceGuid = dev ? dev->guid : "";
+			outBinding = InputBinding(BIND_JOY_AXIS, (int) ev.jaxis.axis, (ev.jaxis.value > 0) ? 1 : -1, 0, dev ? dev->guid : "");
 			return CAPTURE_BOUND;
 		}
 		return CAPTURE_NONE;
 	}
 
 	if (ev.type == SDL_JOYHATMOTION) {
-		if (SDL_GameControllerFromInstanceID(ev.jhat.which) != nullptr) {
-			return CAPTURE_NONE;
-		}
-		const ConnectedDeviceInfo* dev = findDeviceByInstanceId(devices, ev.jhat.which);
-		if (!cfg.selectedDeviceGuid.empty() && (!dev || !deviceMatchesSelection(cfg, *dev))) {
+		const ConnectedDeviceInfo* dev = nullptr;
+		if (SDL_GameControllerFromInstanceID(ev.jhat.which) != nullptr ||
+		    !matchesCaptureDevice(cfg, devices, ev.jhat.which, &dev)) {
 			return CAPTURE_NONE;
 		}
 		Uint8 v = ev.jhat.value;
 		if (v == SDL_HAT_UP || v == SDL_HAT_RIGHT || v == SDL_HAT_DOWN || v == SDL_HAT_LEFT) {
-			outBinding = InputBinding();
-			outBinding.kind = BIND_JOY_HAT;
-			outBinding.code = (int) ev.jhat.hat;
-			outBinding.hatDir = (int) v;
-			outBinding.deviceGuid = dev ? dev->guid : "";
+			outBinding = InputBinding(BIND_JOY_HAT, (int) ev.jhat.hat, 0, (int) v, dev ? dev->guid : "");
 			return CAPTURE_BOUND;
 		}
 		return CAPTURE_NONE;

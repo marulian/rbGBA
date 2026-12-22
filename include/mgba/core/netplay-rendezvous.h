@@ -12,6 +12,16 @@ CXX_GUARD_START
 
 #include <mgba-util/socket.h>
 
+static inline uint64_t mNetplayMonotonicMs(void) {
+#ifdef _WIN32
+	return (uint64_t) GetTickCount64();
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) (ts.tv_nsec / 1000000ULL);
+#endif
+}
+
 /*
  * rbGBA rendezvous protocol (UDP, IPv4).
  *

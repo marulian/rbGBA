@@ -175,6 +175,10 @@ std::vector<ConnectedDeviceInfo> listConnectedDevices(const struct mSDLEvents* e
 struct SDL_JoystickCombo* findSelectedJoystickCombo(const InputConfig& cfg, const struct mSDLEvents* events);
 SDL_GameController* findSelectedController(const InputConfig& cfg, const struct mSDLEvents* events);
 
+void captureLiveInputSnapshot(const struct mSDLEvents* events,
+                              bool windowHasKeyboardFocus,
+                              InputSnapshot& outSnap,
+                              std::vector<ConnectedDeviceInfo>& outDevices);
 LiveInputEvaluation evaluateGbaInputs(const InputConfig& cfg, const InputSnapshot& snap);
 LiveInputEvaluation pollLiveGbaInputs(const InputConfig& cfg, const struct mSDLEvents* events, bool windowHasKeyboardFocus);
 uint16_t evaluateGbaKeyMask(const InputConfig& cfg, const InputSnapshot& snap);
